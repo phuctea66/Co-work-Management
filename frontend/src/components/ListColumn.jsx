@@ -1,6 +1,9 @@
 import { useState } from 'react';
+import { useDroppable } from '@dnd-kit/core';
+import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
-import CardItem from './CardItem';
+import { toCardDndId, toListDndId } from '../utils/kanbanDnd';
+import SortableCard from './SortableCard';
 
 export default function ListColumn({
   list,
@@ -8,6 +11,7 @@ export default function ListColumn({
   onDeleteList,
   onCreateCard,
   onSelectCard,
+  isDragDisabled = false,
 }) {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editTitle, setEditTitle] = useState(list.title);
@@ -17,6 +21,17 @@ export default function ListColumn({
   const [newCardTitle, setNewCardTitle] = useState('');
   const [cardError, setCardError] = useState('');
   const [isAddingCard, setIsAddingCard] = useState(false);
+
+  const { setNodeRef, isOver } = useDroppable({
+    id: toListDndId(list.id),
+    data: {
+      type: 'list',
+      listId: list.id,
+    },
+    disabled: isDragDisabled,
+  });
+
+  const sortableItems = list.cards.map((card) => toCardDndId(card.id));
 
   function startEditingTitle() {
     setEditTitle(list.title);
@@ -61,7 +76,10 @@ export default function ListColumn({
   }
 
   return (
-    <div className="flex w-76 shrink-0 flex-col rounded-xl border border-slate-200 bg-slate-100/80 p-3">
+    <div
+      data-list-id={list.id}
+      className="flex w-76 shrink-0 flex-col rounded-xl border border-slate-200 bg-slate-100/80 p-3"
+    >
       <div className="mb-3">
         {isEditingTitle ? (
           <form onSubmit={handleRenameSubmit} className="space-y-1.5">
@@ -137,17 +155,30 @@ export default function ListColumn({
         )}
       </div>
 
-      <div className="flex flex-1 flex-col gap-2">
-        {list.cards.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-xs text-slate-400">
-            Chưa có thẻ nào
-          </div>
-        ) : (
-          list.cards.map((card) => (
-            <CardItem key={card.id} card={card} onClick={onSelectCard} />
-          ))
-        )}
-      </div>
+      <SortableContext items={sortableItems} strategy={verticalListSortingStrategy}>
+        <div
+          ref={setNodeRef}
+          data-droppable-list-id={list.id}
+          className={`flex min-h-24 flex-1 flex-col gap-2 rounded-lg p-1 transition-colors ${
+            isOver ? 'bg-indigo-50/70 ring-2 ring-indigo-300/60' : ''
+          }`}
+        >
+          {list.cards.length === 0 ? (
+            <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-xs text-slate-400">
+              Chưa có thẻ nào
+            </div>
+          ) : (
+            list.cards.map((card) => (
+              <SortableCard
+                key={card.id}
+                card={card}
+                onSelectCard={onSelectCard}
+                disabled={isDragDisabled}
+              />
+            ))
+          )}
+        </div>
+      </SortableContext>
 
       <form onSubmit={handleAddCardSubmit} className="mt-3 space-y-1.5 border-t border-slate-200 pt-3">
         <div className="flex items-center gap-1.5">

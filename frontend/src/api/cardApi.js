@@ -18,3 +18,8 @@ export async function updateCard(cardId, data) {
 export async function deleteCard(cardId) {
   await apiClient.delete(`/api/cards/${cardId}`);
 }
+
+export async function moveCard(cardId, data) {
+  const response = await apiClient.patch(`/api/cards/${cardId}/move`, data);
+  return response.data;
+}

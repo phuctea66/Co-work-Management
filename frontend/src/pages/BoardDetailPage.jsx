@@ -1,13 +1,42 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCorners,
+  pointerWithin,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { ArrowLeft, Plus } from 'lucide-react';
 import * as boardApi from '../api/boardApi';
 import * as listApi from '../api/listApi';
 import * as cardApi from '../api/cardApi';
+import {
+  cloneLists,
+  findCardLocation,
+  moveCardOptimistically,
+  parseDndId,
+  toCardDndId,
+} from '../utils/kanbanDnd';
 import Navbar from '../components/Navbar';
 import ListColumn from '../components/ListColumn';
+import CardItem from '../components/CardItem';
 import CardModal from '../components/CardModal';
 import ConfirmDialog from '../components/ConfirmDialog';
+
+function shouldInsertAfter(active, over) {
+  const translated = active?.rect?.current?.translated;
+  if (!translated || !over?.rect) {
+    return false;
+  }
+  const activeCenterY = translated.top + translated.height / 2;
+  const overCenterY = over.rect.top + over.rect.height / 2;
+  return activeCenterY > overCenterY;
+}
 
 export default function BoardDetailPage() {
   const { boardId } = useParams();
@@ -27,6 +56,73 @@ export default function BoardDetailPage() {
 
   const [selectedCard, setSelectedCard] = useState(null);
 
+  const [activeCard, setActiveCard] = useState(null);
+  const [isMovingCard, setIsMovingCard] = useState(false);
+  const dragSnapshotRef = useRef(null);
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+
+  const updateLists = useCallback((nextOrUpdater) => {
+    const resolved =
+      typeof nextOrUpdater === 'function'
+        ? nextOrUpdater(listsRef.current)
+        : nextOrUpdater;
+    listsRef.current = resolved;
+    setLists(resolved);
+  }, []);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: {
+        distance: 6,
+      },
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: {
+        start: ['Space'],
+        cancel: ['Escape'],
+        end: ['Space'],
+      },
+    })
+  );
+
+  const collisionDetectionStrategy = useCallback((args) => {
+    const pointerCollisions = pointerWithin(args);
+    if (pointerCollisions.length === 0) {
+      return closestCorners(args);
+    }
+
+    const cardCollisions = pointerCollisions.filter((item) =>
+      String(item.id).startsWith('card-')
+    );
+    if (cardCollisions.length > 0) {
+      return cardCollisions;
+    }
+
+    const firstListCollision = pointerCollisions[0];
+    const parsedList = parseDndId(firstListCollision.id);
+    if (!parsedList || parsedList.type !== 'list') {
+      return pointerCollisions;
+    }
+
+    const targetList = listsRef.current.find((list) => list.id === parsedList.id);
+    if (!targetList || targetList.cards.length === 0) {
+      return pointerCollisions;
+    }
+
+    const cardIdsInList = new Set(targetList.cards.map((card) => toCardDndId(card.id)));
+    const cardContainers = args.droppableContainers.filter((container) =>
+      cardIdsInList.has(String(container.id))
+    );
+    const closestCardInList = closestCorners({
+      ...args,
+      droppableContainers: cardContainers,
+    });
+
+    return closestCardInList.length > 0 ? closestCardInList : pointerCollisions;
+  }, []);
+
   useEffect(() => {
     let active = true;
 
@@ -42,7 +138,7 @@ export default function BoardDetailPage() {
         ]);
         if (active) {
           setBoard(boardData);
-          setLists(listsData);
+          updateLists(listsData);
         }
       } catch (err) {
         if (active) {
@@ -59,7 +155,143 @@ export default function BoardDetailPage() {
     return () => {
       active = false;
     };
-  }, [boardId]);
+  }, [boardId, updateLists]);
+
+  function handleDragStart({ active }) {
+    if (isMovingCard) {
+      return;
+    }
+
+    const parsedActive = parseDndId(active.id);
+    if (!parsedActive || parsedActive.type !== 'card') {
+      return;
+    }
+
+    const currentLists = listsRef.current;
+    const location = findCardLocation(currentLists, parsedActive.id);
+    if (!location) {
+      return;
+    }
+
+    dragSnapshotRef.current = {
+      lists: cloneLists(currentLists),
+      cardId: parsedActive.id,
+      sourceListId: location.listId,
+      sourceIndex: location.index,
+    };
+    setActiveCard(location.card);
+    setActionError('');
+  }
+
+  function handleDragOver({ active, over }) {
+    if (!dragSnapshotRef.current || !over || active.id === over.id) {
+      return;
+    }
+
+    const parsedActive = parseDndId(active.id);
+    const parsedOver = parseDndId(over.id);
+    if (!parsedActive || parsedActive.type !== 'card' || !parsedOver) {
+      return;
+    }
+
+    const currentLists = listsRef.current;
+    const activeLoc = findCardLocation(currentLists, parsedActive.id);
+    if (!activeLoc) {
+      return;
+    }
+
+    let overListId = null;
+    if (parsedOver.type === 'list') {
+      overListId = parsedOver.id;
+    } else {
+      const overLoc = findCardLocation(currentLists, parsedOver.id);
+      overListId = overLoc ? overLoc.listId : null;
+    }
+
+    if (!overListId || activeLoc.listId === overListId) {
+      return;
+    }
+
+    const insertAfter = shouldInsertAfter(active, over);
+    const nextLists = moveCardOptimistically(
+      currentLists,
+      parsedActive.id,
+      over.id,
+      insertAfter
+    );
+    if (nextLists !== currentLists) {
+      updateLists(nextLists);
+    }
+  }
+
+  function handleDragCancel() {
+    if (dragSnapshotRef.current) {
+      updateLists(dragSnapshotRef.current.lists);
+      dragSnapshotRef.current = null;
+    }
+    setActiveCard(null);
+  }
+
+  async function handleDragEnd({ active, over }) {
+    const snapshot = dragSnapshotRef.current;
+    dragSnapshotRef.current = null;
+    setActiveCard(null);
+
+    if (!snapshot) {
+      return;
+    }
+
+    if (!over) {
+      updateLists(snapshot.lists);
+      return;
+    }
+
+    const insertAfter = shouldInsertAfter(active, over);
+    const nextLists = moveCardOptimistically(
+      listsRef.current,
+      snapshot.cardId,
+      over.id,
+      insertAfter
+    );
+
+    const finalLocation = findCardLocation(nextLists, snapshot.cardId);
+    if (!finalLocation) {
+      updateLists(snapshot.lists);
+      return;
+    }
+
+    const { listId: targetListId, index: targetIndex } = finalLocation;
+    if (targetListId === snapshot.sourceListId && targetIndex === snapshot.sourceIndex) {
+      updateLists(snapshot.lists);
+      return;
+    }
+
+    updateLists(nextLists);
+    setIsMovingCard(true);
+
+    try {
+      const movedCard = await cardApi.moveCard(snapshot.cardId, {
+        targetListId,
+        targetIndex,
+      });
+
+      updateLists((prev) =>
+        prev.map((list) => ({
+          ...list,
+          cards: list.cards.map((card) =>
+            card.id === movedCard.id ? movedCard : card
+          ),
+        }))
+      );
+    } catch (err) {
+      updateLists(snapshot.lists);
+      setActionError(
+        err.message || 'Không thể di chuyển thẻ, đã khôi phục vị trí cũ'
+      );
+    } finally {
+      setIsMovingCard(false);
+    }
+  }
 
   async function handleCreateList(event) {
     event.preventDefault();
@@ -68,7 +300,7 @@ export default function BoardDetailPage() {
 
     try {
       const created = await listApi.createList(boardId, { title: newListTitle });
-      setLists((prev) => [...prev, { ...created, cards: [] }]);
+      updateLists((prev) => [...prev, { ...created, cards: [] }]);
       setNewListTitle('');
     } catch (err) {
       setListError(err.fieldErrors?.title || err.message || 'Không thể tạo cột mới');
@@ -79,7 +311,7 @@ export default function BoardDetailPage() {
 
   async function handleRenameList(listId, payload) {
     const updated = await listApi.updateList(listId, payload);
-    setLists((prev) =>
+    updateLists((prev) =>
       prev.map((item) => (item.id === listId ? { ...item, ...updated } : item))
     );
   }
@@ -92,7 +324,7 @@ export default function BoardDetailPage() {
 
     try {
       await listApi.deleteList(listToDelete.id);
-      setLists((prev) => prev.filter((item) => item.id !== listToDelete.id));
+      updateLists((prev) => prev.filter((item) => item.id !== listToDelete.id));
       if (selectedCard && selectedCard.listId === listToDelete.id) {
         setSelectedCard(null);
       }
@@ -107,7 +339,7 @@ export default function BoardDetailPage() {
 
   async function handleCreateCard(listId, payload) {
     const createdCard = await cardApi.createCard(listId, payload);
-    setLists((prev) =>
+    updateLists((prev) =>
       prev.map((list) =>
         list.id === listId ? { ...list, cards: [...list.cards, createdCard] } : list
       )
@@ -116,18 +348,17 @@ export default function BoardDetailPage() {
 
   async function handleUpdateCard(cardId, payload) {
     const updatedCard = await cardApi.updateCard(cardId, payload);
-    setLists((prev) =>
+    updateLists((prev) =>
       prev.map((list) => ({
         ...list,
         cards: list.cards.map((card) => (card.id === cardId ? updatedCard : card)),
       }))
     );
-    setSelectedCard(updatedCard);
   }
 
   async function handleDeleteCard(cardId) {
     await cardApi.deleteCard(cardId);
-    setLists((prev) =>
+    updateLists((prev) =>
       prev.map((list) => ({
         ...list,
         cards: list.cards.filter((card) => card.id !== cardId),
@@ -187,46 +418,63 @@ export default function BoardDetailPage() {
 
           <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6">
             {actionError && (
-              <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+              <div
+                role="alert"
+                className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700"
+              >
                 {actionError}
               </div>
             )}
 
-            <div className="flex flex-1 items-start gap-4 overflow-x-auto pb-6">
-              {lists.map((list) => (
-                <ListColumn
-                  key={list.id}
-                  list={list}
-                  onRenameList={handleRenameList}
-                  onDeleteList={setListToDelete}
-                  onCreateCard={handleCreateCard}
-                  onSelectCard={setSelectedCard}
-                />
-              ))}
-
-              <div className="w-76 shrink-0 rounded-xl border border-dashed border-slate-300 bg-white p-3">
-                <form onSubmit={handleCreateList} className="space-y-2">
-                  <input
-                    type="text"
-                    value={newListTitle}
-                    onChange={(event) => setNewListTitle(event.target.value)}
-                    disabled={isCreatingList}
-                    maxLength={150}
-                    placeholder="Tên cột mới..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
+            <DndContext
+              sensors={sensors}
+              collisionDetection={collisionDetectionStrategy}
+              onDragStart={handleDragStart}
+              onDragOver={handleDragOver}
+              onDragEnd={handleDragEnd}
+              onDragCancel={handleDragCancel}
+            >
+              <div className="flex flex-1 items-start gap-4 overflow-x-auto pb-6">
+                {lists.map((list) => (
+                  <ListColumn
+                    key={list.id}
+                    list={list}
+                    onRenameList={handleRenameList}
+                    onDeleteList={setListToDelete}
+                    onCreateCard={handleCreateCard}
+                    onSelectCard={setSelectedCard}
+                    isDragDisabled={isMovingCard}
                   />
-                  {listError && <p className="text-xs text-red-600">{listError}</p>}
-                  <button
-                    type="submit"
-                    disabled={isCreatingList}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>{isCreatingList ? 'Đang thêm...' : 'Thêm cột mới'}</span>
-                  </button>
-                </form>
+                ))}
+
+                <div className="w-76 shrink-0 rounded-xl border border-dashed border-slate-300 bg-white p-3">
+                  <form onSubmit={handleCreateList} className="space-y-2">
+                    <input
+                      type="text"
+                      value={newListTitle}
+                      onChange={(event) => setNewListTitle(event.target.value)}
+                      disabled={isCreatingList}
+                      maxLength={150}
+                      placeholder="Tên cột mới..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
+                    />
+                    {listError && <p className="text-xs text-red-600">{listError}</p>}
+                    <button
+                      type="submit"
+                      disabled={isCreatingList}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>{isCreatingList ? 'Đang thêm...' : 'Thêm cột mới'}</span>
+                    </button>
+                  </form>
+                </div>
               </div>
-            </div>
+
+              <DragOverlay>
+                {activeCard ? <CardItem card={activeCard} isOverlay /> : null}
+              </DragOverlay>
+            </DndContext>
           </main>
         </>
       )}
