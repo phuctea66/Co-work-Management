@@ -1,6 +1,7 @@
 package com.taskboard.card;
 
 import com.taskboard.board.BoardAccessService;
+import com.taskboard.board.BoardMemberRepository;
 import com.taskboard.card.dto.CardResponse;
 import com.taskboard.card.dto.CreateCardRequest;
 import com.taskboard.card.dto.MoveCardRequest;
@@ -9,6 +10,8 @@ import com.taskboard.common.exception.BadRequestException;
 import com.taskboard.common.exception.ResourceNotFoundException;
 import com.taskboard.list.BoardList;
 import com.taskboard.list.BoardListRepository;
+import com.taskboard.user.User;
+import com.taskboard.user.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,12 +29,15 @@ public class CardService {
     private final CardRepository cardRepository;
     private final BoardListRepository boardListRepository;
     private final BoardAccessService boardAccessService;
+    private final BoardMemberRepository boardMemberRepository;
+    private final UserRepository userRepository;
 
     @Transactional
     public CardResponse createCard(Long listId, Long userId, CreateCardRequest request) {
         BoardList list = boardListRepository.findByIdWithBoard(listId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy cột"));
-        boardAccessService.requireMember(list.getBoard().getId(), userId);
+        Long boardId = list.getBoard().getId();
+        boardAccessService.requireMember(boardId, userId);
 
         long nextPosition = cardRepository.findMaxPositionByListId(listId) + POSITION_STEP;
 
@@ -40,8 +46,8 @@ public class CardService {
         card.setTitle(request.title());
         card.setDescription(request.description());
         card.setPosition(nextPosition);
-        card.setAssignee(null);
-        card.setDueDate(null);
+        card.setAssignee(resolveAssignee(boardId, request.assigneeId()));
+        card.setDueDate(request.dueDate());
 
         Card saved = cardRepository.save(card);
         return CardResponse.from(saved);
@@ -59,10 +65,15 @@ public class CardService {
     public CardResponse updateCard(Long cardId, Long userId, UpdateCardRequest request) {
         Card card = cardRepository.findByIdWithListAndBoard(cardId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thẻ"));
-        boardAccessService.requireMember(card.getList().getBoard().getId(), userId);
+        Long boardId = card.getList().getBoard().getId();
+        boardAccessService.requireMember(boardId, userId);
+
+        User assignee = resolveAssignee(boardId, request.assigneeId());
 
         card.setTitle(request.title());
         card.setDescription(request.description());
+        card.setAssignee(assignee);
+        card.setDueDate(request.dueDate());
 
         Card saved = cardRepository.saveAndFlush(card);
         return CardResponse.from(saved);
@@ -159,5 +170,15 @@ public class CardService {
             reordered.get(i).setPosition((i + 1L) * POSITION_STEP);
         }
         cardRepository.saveAllAndFlush(reordered);
+    }
+
+    private User resolveAssignee(Long boardId, Long assigneeId) {
+        if (assigneeId == null) {
+            return null;
+        }
+        if (!boardMemberRepository.existsByBoardIdAndUserId(boardId, assigneeId)) {
+            throw new BadRequestException("Người được giao việc phải là thành viên của bảng");
+        }
+        return userRepository.getReferenceById(assigneeId);
     }
 }

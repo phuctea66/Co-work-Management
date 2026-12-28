@@ -1,6 +1,7 @@
 package com.taskboard.card;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -19,6 +20,10 @@ public interface CardRepository extends JpaRepository<Card, Long> {
 
     @Query("SELECT c FROM Card c JOIN FETCH c.list l JOIN FETCH l.board WHERE c.id = :cardId")
     Optional<Card> findByIdWithListAndBoard(@Param("cardId") Long cardId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Card c SET c.assignee = null WHERE c.assignee.id = :userId AND c.list.id IN (SELECT l.id FROM BoardList l WHERE l.board.id = :boardId)")
+    int clearAssigneeByBoardIdAndUserId(@Param("boardId") Long boardId, @Param("userId") Long userId);
 
     void deleteByListId(Long listId);
 }

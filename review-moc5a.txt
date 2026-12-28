@@ -1,0 +1,977 @@
+=== GIT DIFF (MODIFIED TRACKED FILES) ===
+diff --git a/.agent/rules/PROJECT.md b/.agent/rules/PROJECT.md
+index 6aca91b..719d3bf 100644
+--- a/.agent/rules/PROJECT.md
++++ b/.agent/rules/PROJECT.md
+@@ -26,4 +26,5 @@ Web giúp nhóm nhỏ theo dõi công việc theo bảng Kanban.
+ - **Mốc 3B (Hoàn thành - 2026-12-28):** Thêm `BoardList`/`Card`, 8 API CRUD cột & thẻ (tải toàn bộ bảng Kanban không N+1 query, gán `position` bước nhảy `1000`, `saveAndFlush` cho `PUT`, kiểm tra quyền qua `BoardAccessService.requireMember`). 43/43 test (28 test cũ + 8 `BoardListIntegrationTest` + 7 `CardIntegrationTest`), Hibernate `validate` và kịch bản `curl` 2 tài khoản đều đạt.
+ - **Mốc 3C (Hoàn thành - 2026-12-28):** Thêm `PATCH /api/cards/{cardId}/move` (`MoveCardRequest`, `BadRequestException`, `CardService.moveCard` chạy trong 1 `@Transactional`, tính vị trí khoảng cách lớn `1000` + tự động `rebalance` khi khoảng cách `< 2`, chặn chéo bảng `403`/`400`). 52/52 test (43 test cũ + 9 `CardMoveIntegrationTest`) và kiểm tra thực tế bằng `curl` đều đạt.
+ - **Mốc 4A (Hoàn thành - 2026-12-28):** Khởi tạo `frontend/` bằng React (Vite) + JavaScript + Tailwind CSS v4 (`@tailwindcss/vite`) + `lucide-react` trên cổng `5173`, lớp API tập trung `src/api/` (Axios interceptor gắn JWT + xử lý `401`), `AuthContext`, `ConfirmDialog` và 4 màn hình `/login`, `/register`, `/boards`, `/boards/:boardId` kết nối thật với Backend `8080`. `npm run build` pass, `52/52` backend test pass và toàn bộ 8/8 kịch bản E2E trên trình duyệt đều đạt.
+-- **Mốc 4B (Hoàn thành - 2026-12-28):** Tích hợp `@dnd-kit/core`, `@dnd-kit/sortable`, `@dnd-kit/utilities` kéo thả thẻ Kanban (`utils/kanbanDnd.js` tiền tố `list-`/`card-`, `SortableCard.jsx` tách khỏi `CardItem.jsx`, `DragOverlay`, optimistic update + rollback qua `dragSnapshotRef` khi `PATCH /api/cards/{cardId}/move` lỗi). `npm run build` pass, `52/52` backend test pass và đủ 6/6 kịch bản kéo thả + rollback E2E trên trình duyệt đều đạt.
+\ No newline at end of file
++- **Mốc 4B (Hoàn thành - 2026-12-28):** Tích hợp `@dnd-kit/core`, `@dnd-kit/sortable`, `@dnd-kit/utilities` kéo thả thẻ Kanban (`utils/kanbanDnd.js` tiền tố `list-`/`card-`, `SortableCard.jsx` tách khỏi `CardItem.jsx`, `DragOverlay`, optimistic update + rollback qua `dragSnapshotRef` khi `PATCH /api/cards/{cardId}/move` lỗi). `npm run build` pass, `52/52` backend test pass và đủ 6/6 kịch bản kéo thả + rollback E2E trên trình duyệt đều đạt.
++- **Mốc 5A (Hoàn thành - 2026-12-28):** Thêm bộ API quản lý thành viên bảng (`/api/boards/{boardId}/members` — mời theo email, đổi vai trò `OWNER`/`MEMBER`, xóa/tự rời bảng kèm bảo vệ `OWNER` duy nhất, đồng bộ `boards.owner_id` và tự dọn `cards.assignee_id = null`) và mở rộng `CreateCardRequest`/`UpdateCardRequest` hỗ trợ `assigneeId` (kiểm tra thành viên bảng) & `dueDate`. 60/60 test (52 test cũ + 6 `BoardMemberIntegrationTest` + 2 `CardIntegrationTest`), Hibernate `validate` và kịch bản `curl` 2 tài khoản đều đạt.
+\ No newline at end of file
+diff --git a/backend/src/main/java/com/taskboard/board/BoardMemberRepository.java b/backend/src/main/java/com/taskboard/board/BoardMemberRepository.java
+index 0175e38..54d1db7 100644
+--- a/backend/src/main/java/com/taskboard/board/BoardMemberRepository.java
++++ b/backend/src/main/java/com/taskboard/board/BoardMemberRepository.java
+@@ -14,5 +14,14 @@ public interface BoardMemberRepository extends JpaRepository<BoardMember, Long>
+     @Query("SELECT bm FROM BoardMember bm JOIN FETCH bm.board b WHERE bm.user.id = :userId ORDER BY b.createdAt DESC, b.id DESC")
+     List<BoardMember> findAllByUserIdWithBoard(@Param("userId") Long userId);
+ 
++    @Query("SELECT bm FROM BoardMember bm JOIN FETCH bm.user u WHERE bm.board.id = :boardId ORDER BY CASE WHEN bm.role = com.taskboard.board.BoardRole.OWNER THEN 0 ELSE 1 END, bm.joinedAt ASC, bm.id ASC")
++    List<BoardMember> findAllByBoardIdWithUser(@Param("boardId") Long boardId);
++
++    boolean existsByBoardIdAndUserId(Long boardId, Long userId);
++
++    long countByBoardIdAndRole(Long boardId, BoardRole role);
++
++    List<BoardMember> findAllByBoardIdAndRole(Long boardId, BoardRole role);
++
+     void deleteByBoardId(Long boardId);
+ }
+diff --git a/backend/src/main/java/com/taskboard/card/CardRepository.java b/backend/src/main/java/com/taskboard/card/CardRepository.java
+index a2fdf68..ce8f1b7 100644
+--- a/backend/src/main/java/com/taskboard/card/CardRepository.java
++++ b/backend/src/main/java/com/taskboard/card/CardRepository.java
+@@ -1,6 +1,7 @@
+ package com.taskboard.card;
+ 
+ import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
+ import org.springframework.data.jpa.repository.Query;
+ import org.springframework.data.repository.query.Param;
+ 
+@@ -20,5 +21,9 @@ public interface CardRepository extends JpaRepository<Card, Long> {
+     @Query("SELECT c FROM Card c JOIN FETCH c.list l JOIN FETCH l.board WHERE c.id = :cardId")
+     Optional<Card> findByIdWithListAndBoard(@Param("cardId") Long cardId);
+ 
++    @Modifying(clearAutomatically = true, flushAutomatically = true)
++    @Query("UPDATE Card c SET c.assignee = null WHERE c.assignee.id = :userId AND c.list.id IN (SELECT l.id FROM BoardList l WHERE l.board.id = :boardId)")
++    int clearAssigneeByBoardIdAndUserId(@Param("boardId") Long boardId, @Param("userId") Long userId);
++
+     void deleteByListId(Long listId);
+ }
+diff --git a/backend/src/main/java/com/taskboard/card/CardService.java b/backend/src/main/java/com/taskboard/card/CardService.java
+index c5bfcd3..3ccbb01 100644
+--- a/backend/src/main/java/com/taskboard/card/CardService.java
++++ b/backend/src/main/java/com/taskboard/card/CardService.java
+@@ -1,6 +1,7 @@
+ package com.taskboard.card;
+ 
+ import com.taskboard.board.BoardAccessService;
++import com.taskboard.board.BoardMemberRepository;
+ import com.taskboard.card.dto.CardResponse;
+ import com.taskboard.card.dto.CreateCardRequest;
+ import com.taskboard.card.dto.MoveCardRequest;
+@@ -9,6 +10,8 @@ import com.taskboard.common.exception.BadRequestException;
+ import com.taskboard.common.exception.ResourceNotFoundException;
+ import com.taskboard.list.BoardList;
+ import com.taskboard.list.BoardListRepository;
++import com.taskboard.user.User;
++import com.taskboard.user.UserRepository;
+ import lombok.RequiredArgsConstructor;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+@@ -26,12 +29,15 @@ public class CardService {
+     private final CardRepository cardRepository;
+     private final BoardListRepository boardListRepository;
+     private final BoardAccessService boardAccessService;
++    private final BoardMemberRepository boardMemberRepository;
++    private final UserRepository userRepository;
+ 
+     @Transactional
+     public CardResponse createCard(Long listId, Long userId, CreateCardRequest request) {
+         BoardList list = boardListRepository.findByIdWithBoard(listId)
+                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy cột"));
+-        boardAccessService.requireMember(list.getBoard().getId(), userId);
++        Long boardId = list.getBoard().getId();
++        boardAccessService.requireMember(boardId, userId);
+ 
+         long nextPosition = cardRepository.findMaxPositionByListId(listId) + POSITION_STEP;
+ 
+@@ -40,8 +46,8 @@ public class CardService {
+         card.setTitle(request.title());
+         card.setDescription(request.description());
+         card.setPosition(nextPosition);
+-        card.setAssignee(null);
+-        card.setDueDate(null);
++        card.setAssignee(resolveAssignee(boardId, request.assigneeId()));
++        card.setDueDate(request.dueDate());
+ 
+         Card saved = cardRepository.save(card);
+         return CardResponse.from(saved);
+@@ -59,10 +65,15 @@ public class CardService {
+     public CardResponse updateCard(Long cardId, Long userId, UpdateCardRequest request) {
+         Card card = cardRepository.findByIdWithListAndBoard(cardId)
+                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thẻ"));
+-        boardAccessService.requireMember(card.getList().getBoard().getId(), userId);
++        Long boardId = card.getList().getBoard().getId();
++        boardAccessService.requireMember(boardId, userId);
++
++        User assignee = resolveAssignee(boardId, request.assigneeId());
+ 
+         card.setTitle(request.title());
+         card.setDescription(request.description());
++        card.setAssignee(assignee);
++        card.setDueDate(request.dueDate());
+ 
+         Card saved = cardRepository.saveAndFlush(card);
+         return CardResponse.from(saved);
+@@ -160,4 +171,14 @@ public class CardService {
+         }
+         cardRepository.saveAllAndFlush(reordered);
+     }
++
++    private User resolveAssignee(Long boardId, Long assigneeId) {
++        if (assigneeId == null) {
++            return null;
++        }
++        if (!boardMemberRepository.existsByBoardIdAndUserId(boardId, assigneeId)) {
++            throw new BadRequestException("Người được giao việc phải là thành viên của bảng");
++        }
++        return userRepository.getReferenceById(assigneeId);
++    }
+ }
+diff --git a/backend/src/main/java/com/taskboard/card/dto/CreateCardRequest.java b/backend/src/main/java/com/taskboard/card/dto/CreateCardRequest.java
+index da33f57..badebc1 100644
+--- a/backend/src/main/java/com/taskboard/card/dto/CreateCardRequest.java
++++ b/backend/src/main/java/com/taskboard/card/dto/CreateCardRequest.java
+@@ -3,13 +3,19 @@ package com.taskboard.card.dto;
+ import jakarta.validation.constraints.NotBlank;
+ import jakarta.validation.constraints.Size;
+ 
++import java.time.Instant;
++
+ public record CreateCardRequest(
+         @NotBlank(message = "Tiêu đề thẻ không được để trống")
+         @Size(max = 200, message = "Tiêu đề thẻ không được vượt quá 200 ký tự")
+         String title,
+ 
+         @Size(max = 10000, message = "Mô tả thẻ không được vượt quá 10000 ký tự")
+-        String description
++        String description,
++
++        Long assigneeId,
++
++        Instant dueDate
+ ) {
+     public CreateCardRequest {
+         if (title != null) {
+@@ -20,4 +26,8 @@ public record CreateCardRequest(
+             description = trimmed.isEmpty() ? null : trimmed;
+         }
+     }
++
++    public CreateCardRequest(String title, String description) {
++        this(title, description, null, null);
++    }
+ }
+diff --git a/backend/src/main/java/com/taskboard/card/dto/UpdateCardRequest.java b/backend/src/main/java/com/taskboard/card/dto/UpdateCardRequest.java
+index 53e0af9..3eac7c5 100644
+--- a/backend/src/main/java/com/taskboard/card/dto/UpdateCardRequest.java
++++ b/backend/src/main/java/com/taskboard/card/dto/UpdateCardRequest.java
+@@ -3,13 +3,19 @@ package com.taskboard.card.dto;
+ import jakarta.validation.constraints.NotBlank;
+ import jakarta.validation.constraints.Size;
+ 
++import java.time.Instant;
++
+ public record UpdateCardRequest(
+         @NotBlank(message = "Tiêu đề thẻ không được để trống")
+         @Size(max = 200, message = "Tiêu đề thẻ không được vượt quá 200 ký tự")
+         String title,
+ 
+         @Size(max = 10000, message = "Mô tả thẻ không được vượt quá 10000 ký tự")
+-        String description
++        String description,
++
++        Long assigneeId,
++
++        Instant dueDate
+ ) {
+     public UpdateCardRequest {
+         if (title != null) {
+@@ -20,4 +26,8 @@ public record UpdateCardRequest(
+             description = trimmed.isEmpty() ? null : trimmed;
+         }
+     }
++
++    public UpdateCardRequest(String title, String description) {
++        this(title, description, null, null);
++    }
+ }
+diff --git a/backend/src/test/java/com/taskboard/card/CardIntegrationTest.java b/backend/src/test/java/com/taskboard/card/CardIntegrationTest.java
+index 34e191a..3e31a18 100644
+--- a/backend/src/test/java/com/taskboard/card/CardIntegrationTest.java
++++ b/backend/src/test/java/com/taskboard/card/CardIntegrationTest.java
+@@ -293,6 +293,95 @@ class CardIntegrationTest {
+         assertThat(cardRepository.existsById(cardId)).isFalse();
+     }
+ 
++    @Test
++    void createAndUpdateCardWithAssigneeAndDueDateIncludingPastDate() throws Exception {
++        TestUser alice = registerUser("alice.assign@example.com", "Alice Nguyen");
++        TestUser bob = registerUser("bob.assign@example.com", "Bob Tran");
++        Long boardId = createBoard(alice.token(), "Assign Board");
++        Long listId = createList(alice.token(), boardId, "Todo");
++        addMember(boardId, bob.userId(), BoardRole.MEMBER);
++
++        Instant futureDue = Instant.parse("2027-01-15T10:00:00Z");
++        Instant pastDue = Instant.parse("2020-01-01T00:00:00Z");
++
++        MvcResult created = mockMvc.perform(post("/api/lists/" + listId + "/cards")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new CreateCardRequest("Assigned Task", "Desc", bob.userId(), futureDue)
++                        )))
++                .andExpect(status().isCreated())
++                .andExpect(jsonPath("$.assigneeId").value(bob.userId()))
++                .andExpect(jsonPath("$.dueDate").value(futureDue.toString()))
++                .andReturn();
++
++        Long cardId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
++
++        // Update with past dueDate -> allowed (200)
++        mockMvc.perform(put("/api/cards/" + cardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new UpdateCardRequest("Overdue Task", "Still editable", alice.userId(), pastDue)
++                        )))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.assigneeId").value(alice.userId()))
++                .andExpect(jsonPath("$.dueDate").value(pastDue.toString()));
++
++        // Clear assigneeId and dueDate -> null
++        mockMvc.perform(put("/api/cards/" + cardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new UpdateCardRequest("Unassigned Task", null, null, null)
++                        )))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.assigneeId").isEmpty())
++                .andExpect(jsonPath("$.dueDate").isEmpty());
++    }
++
++    @Test
++    void assignNonMemberOrInvalidDueDateReturns400() throws Exception {
++        TestUser alice = registerUser("alice.assign400@example.com", "Alice Nguyen");
++        TestUser outsider = registerUser("outsider.assign400@example.com", "Outsider");
++        Long boardId = createBoard(alice.token(), "Assign Validation Board");
++        Long listId = createList(alice.token(), boardId, "Todo");
++        Long cardId = createCard(alice.token(), listId, "Existing Card", "Desc");
++
++        // Create card with non-member assignee -> 400
++        mockMvc.perform(post("/api/lists/" + listId + "/cards")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new CreateCardRequest("Bad Assign", null, outsider.userId(), null)
++                        )))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400));
++
++        // Update card with non-member assignee -> 400 and DB unchanged
++        mockMvc.perform(put("/api/cards/" + cardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new UpdateCardRequest("Should Not Save", "Desc", outsider.userId(), null)
++                        )))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400));
++
++        Card unchanged = cardRepository.findById(cardId).orElseThrow();
++        assertThat(unchanged.getTitle()).isEqualTo("Existing Card");
++        assertThat(unchanged.getAssignee()).isNull();
++
++        // Invalid ISO-8601 dueDate -> 400
++        mockMvc.perform(put("/api/cards/" + cardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"title\":\"Bad Date\",\"dueDate\":\"not-a-date\"}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400))
++                .andExpect(jsonPath("$.error").value("Bad Request"));
++    }
++
+     private TestUser registerUser(String email, String fullName) throws Exception {
+         RegisterRequest request = new RegisterRequest(email, "Password123", fullName);
+         MvcResult result = mockMvc.perform(post("/api/auth/register")
+
+=== NEW UNTRACKED FILES (MILESTONE 5A) ===
+diff --git a/backend/src/main/java/com/taskboard/board/BoardMemberService.java b/backend/src/main/java/com/taskboard/board/BoardMemberService.java
+new file mode 100644
+index 0000000..50e08ae
+--- /dev/null
++++ b/backend/src/main/java/com/taskboard/board/BoardMemberService.java
+@@ -0,0 +1,120 @@
++package com.taskboard.board;
++
++import com.taskboard.board.dto.AddBoardMemberRequest;
++import com.taskboard.board.dto.BoardMemberResponse;
++import com.taskboard.board.dto.UpdateBoardMemberRoleRequest;
++import com.taskboard.card.CardRepository;
++import com.taskboard.common.exception.BadRequestException;
++import com.taskboard.common.exception.ConflictException;
++import com.taskboard.common.exception.ForbiddenException;
++import com.taskboard.common.exception.ResourceNotFoundException;
++import com.taskboard.user.User;
++import com.taskboard.user.UserRepository;
++import lombok.RequiredArgsConstructor;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.util.List;
++
++@Service
++@RequiredArgsConstructor
++public class BoardMemberService {
++
++    private final BoardRepository boardRepository;
++    private final BoardMemberRepository boardMemberRepository;
++    private final BoardAccessService boardAccessService;
++    private final UserRepository userRepository;
++    private final CardRepository cardRepository;
++
++    @Transactional(readOnly = true)
++    public List<BoardMemberResponse> getMembers(Long boardId, Long currentUserId) {
++        boardAccessService.requireMember(boardId, currentUserId);
++        return boardMemberRepository.findAllByBoardIdWithUser(boardId)
++                .stream()
++                .map(BoardMemberResponse::from)
++                .toList();
++    }
++
++    @Transactional
++    public BoardMemberResponse addMember(Long boardId, Long currentUserId, AddBoardMemberRequest request) {
++        boardAccessService.requireOwner(boardId, currentUserId);
++
++        User targetUser = userRepository.findByEmail(request.email())
++                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng với email này"));
++
++        if (boardMemberRepository.existsByBoardIdAndUserId(boardId, targetUser.getId())) {
++            throw new ConflictException("Người dùng này đã là thành viên của bảng");
++        }
++
++        BoardMember member = new BoardMember();
++        member.setBoard(boardRepository.getReferenceById(boardId));
++        member.setUser(targetUser);
++        member.setRole(request.role() != null ? request.role() : BoardRole.MEMBER);
++
++        BoardMember saved = boardMemberRepository.saveAndFlush(member);
++        return BoardMemberResponse.from(saved);
++    }
++
++    @Transactional
++    public BoardMemberResponse updateMemberRole(
++            Long boardId,
++            Long targetUserId,
++            Long currentUserId,
++            UpdateBoardMemberRoleRequest request
++    ) {
++        boardAccessService.requireOwner(boardId, currentUserId);
++
++        BoardMember targetMember = boardMemberRepository.findByBoardIdAndUserId(boardId, targetUserId)
++                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thành viên trong bảng"));
++
++        if (targetMember.getRole() == BoardRole.OWNER && request.role() == BoardRole.MEMBER) {
++            if (boardMemberRepository.countByBoardIdAndRole(boardId, BoardRole.OWNER) <= 1) {
++                throw new BadRequestException("Bảng phải có ít nhất một chủ sở hữu (OWNER)");
++            }
++            syncBoardOwnerIfNeeded(targetMember.getBoard(), targetUserId);
++        }
++
++        targetMember.setRole(request.role());
++        BoardMember saved = boardMemberRepository.saveAndFlush(targetMember);
++        return BoardMemberResponse.from(saved);
++    }
++
++    @Transactional
++    public void removeMember(Long boardId, Long targetUserId, Long currentUserId) {
++        BoardMember actor = boardAccessService.requireMember(boardId, currentUserId);
++
++        if (!currentUserId.equals(targetUserId) && actor.getRole() != BoardRole.OWNER) {
++            throw new ForbiddenException("Chỉ chủ sở hữu mới có quyền xóa thành viên khác");
++        }
++
++        BoardMember targetMember = boardMemberRepository.findByBoardIdAndUserId(boardId, targetUserId)
++                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thành viên trong bảng"));
++
++        if (targetMember.getRole() == BoardRole.OWNER) {
++            if (boardMemberRepository.countByBoardIdAndRole(boardId, BoardRole.OWNER) <= 1) {
++                throw new BadRequestException("Không thể xóa chủ sở hữu duy nhất của bảng");
++            }
++            syncBoardOwnerIfNeeded(targetMember.getBoard(), targetUserId);
++        }
++
++        boardMemberRepository.delete(targetMember);
++        boardMemberRepository.flush();
++        cardRepository.clearAssigneeByBoardIdAndUserId(boardId, targetUserId);
++    }
++
++    private void syncBoardOwnerIfNeeded(Board board, Long leavingOwnerId) {
++        if (!board.getOwner().getId().equals(leavingOwnerId)) {
++            return;
++        }
++
++        BoardMember replacementOwner = boardMemberRepository
++                .findAllByBoardIdAndRole(board.getId(), BoardRole.OWNER)
++                .stream()
++                .filter(member -> !member.getUser().getId().equals(leavingOwnerId))
++                .findFirst()
++                .orElseThrow(() -> new BadRequestException("Bảng phải có ít nhất một chủ sở hữu (OWNER)"));
++
++        board.setOwner(replacementOwner.getUser());
++        boardRepository.saveAndFlush(board);
++    }
++}
+diff --git a/backend/src/main/java/com/taskboard/board/BoardMemberController.java b/backend/src/main/java/com/taskboard/board/BoardMemberController.java
+new file mode 100644
+index 0000000..b03290e
+--- /dev/null
++++ b/backend/src/main/java/com/taskboard/board/BoardMemberController.java
+@@ -0,0 +1,69 @@
++package com.taskboard.board;
++
++import com.taskboard.board.dto.AddBoardMemberRequest;
++import com.taskboard.board.dto.BoardMemberResponse;
++import com.taskboard.board.dto.UpdateBoardMemberRoleRequest;
++import com.taskboard.security.CustomUserDetails;
++import jakarta.validation.Valid;
++import lombok.RequiredArgsConstructor;
++import org.springframework.http.HttpStatus;
++import org.springframework.http.ResponseEntity;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.DeleteMapping;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PatchMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++import java.util.List;
++
++@RestController
++@RequestMapping("/api/boards/{boardId}/members")
++@RequiredArgsConstructor
++public class BoardMemberController {
++
++    private final BoardMemberService boardMemberService;
++
++    @GetMapping
++    public ResponseEntity<List<BoardMemberResponse>> getMembers(
++            @PathVariable Long boardId,
++            @AuthenticationPrincipal CustomUserDetails principal
++    ) {
++        return ResponseEntity.ok(boardMemberService.getMembers(boardId, principal.getId()));
++    }
++
++    @PostMapping
++    public ResponseEntity<BoardMemberResponse> addMember(
++            @PathVariable Long boardId,
++            @AuthenticationPrincipal CustomUserDetails principal,
++            @Valid @RequestBody AddBoardMemberRequest request
++    ) {
++        return ResponseEntity.status(HttpStatus.CREATED)
++                .body(boardMemberService.addMember(boardId, principal.getId(), request));
++    }
++
++    @PatchMapping("/{userId}")
++    public ResponseEntity<BoardMemberResponse> updateMemberRole(
++            @PathVariable Long boardId,
++            @PathVariable Long userId,
++            @AuthenticationPrincipal CustomUserDetails principal,
++            @Valid @RequestBody UpdateBoardMemberRoleRequest request
++    ) {
++        return ResponseEntity.ok(
++                boardMemberService.updateMemberRole(boardId, userId, principal.getId(), request)
++        );
++    }
++
++    @DeleteMapping("/{userId}")
++    public ResponseEntity<Void> removeMember(
++            @PathVariable Long boardId,
++            @PathVariable Long userId,
++            @AuthenticationPrincipal CustomUserDetails principal
++    ) {
++        boardMemberService.removeMember(boardId, userId, principal.getId());
++        return ResponseEntity.noContent().build();
++    }
++}
+diff --git a/backend/src/main/java/com/taskboard/board/dto/AddBoardMemberRequest.java b/backend/src/main/java/com/taskboard/board/dto/AddBoardMemberRequest.java
+new file mode 100644
+index 0000000..aecd088
+--- /dev/null
++++ b/backend/src/main/java/com/taskboard/board/dto/AddBoardMemberRequest.java
+@@ -0,0 +1,23 @@
++package com.taskboard.board.dto;
++
++import com.taskboard.board.BoardRole;
++import jakarta.validation.constraints.Email;
++import jakarta.validation.constraints.NotBlank;
++import jakarta.validation.constraints.Size;
++
++import java.util.Locale;
++
++public record AddBoardMemberRequest(
++        @NotBlank(message = "Email không được để trống")
++        @Email(message = "Email không hợp lệ")
++        @Size(max = 255, message = "Email không được vượt quá 255 ký tự")
++        String email,
++
++        BoardRole role
++) {
++    public AddBoardMemberRequest {
++        if (email != null) {
++            email = email.trim().toLowerCase(Locale.ROOT);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/taskboard/board/dto/UpdateBoardMemberRoleRequest.java b/backend/src/main/java/com/taskboard/board/dto/UpdateBoardMemberRoleRequest.java
+new file mode 100644
+index 0000000..befcec7
+--- /dev/null
++++ b/backend/src/main/java/com/taskboard/board/dto/UpdateBoardMemberRoleRequest.java
+@@ -0,0 +1,10 @@
++package com.taskboard.board.dto;
++
++import com.taskboard.board.BoardRole;
++import jakarta.validation.constraints.NotNull;
++
++public record UpdateBoardMemberRoleRequest(
++        @NotNull(message = "Vai trò không được để trống")
++        BoardRole role
++) {
++}
+diff --git a/backend/src/main/java/com/taskboard/board/dto/BoardMemberResponse.java b/backend/src/main/java/com/taskboard/board/dto/BoardMemberResponse.java
+new file mode 100644
+index 0000000..6298940
+--- /dev/null
++++ b/backend/src/main/java/com/taskboard/board/dto/BoardMemberResponse.java
+@@ -0,0 +1,26 @@
++package com.taskboard.board.dto;
++
++import com.taskboard.board.BoardMember;
++import com.taskboard.board.BoardRole;
++import com.taskboard.user.User;
++
++import java.time.Instant;
++
++public record BoardMemberResponse(
++        Long userId,
++        String email,
++        String fullName,
++        BoardRole role,
++        Instant joinedAt
++) {
++    public static BoardMemberResponse from(BoardMember member) {
++        User user = member.getUser();
++        return new BoardMemberResponse(
++                user.getId(),
++                user.getEmail(),
++                user.getFullName(),
++                member.getRole(),
++                member.getJoinedAt()
++        );
++    }
++}
+diff --git a/backend/src/test/java/com/taskboard/board/BoardMemberIntegrationTest.java b/backend/src/test/java/com/taskboard/board/BoardMemberIntegrationTest.java
+new file mode 100644
+index 0000000..eab6396
+--- /dev/null
++++ b/backend/src/test/java/com/taskboard/board/BoardMemberIntegrationTest.java
+@@ -0,0 +1,376 @@
++package com.taskboard.board;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.taskboard.auth.dto.RegisterRequest;
++import com.taskboard.board.dto.AddBoardMemberRequest;
++import com.taskboard.board.dto.CreateBoardRequest;
++import com.taskboard.board.dto.UpdateBoardMemberRoleRequest;
++import com.taskboard.card.Card;
++import com.taskboard.card.CardRepository;
++import com.taskboard.card.dto.CreateCardRequest;
++import com.taskboard.card.dto.MoveCardRequest;
++import com.taskboard.card.dto.UpdateCardRequest;
++import com.taskboard.list.dto.CreateListRequest;
++import org.junit.jupiter.api.Test;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.http.HttpHeaders;
++import org.springframework.http.MediaType;
++import org.springframework.test.context.TestConstructor;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.MvcResult;
++import org.springframework.transaction.annotation.Transactional;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@SpringBootTest
++@AutoConfigureMockMvc
++@Transactional
++@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
++class BoardMemberIntegrationTest {
++
++    private final MockMvc mockMvc;
++    private final ObjectMapper objectMapper;
++    private final BoardRepository boardRepository;
++    private final CardRepository cardRepository;
++
++    BoardMemberIntegrationTest(
++            MockMvc mockMvc,
++            ObjectMapper objectMapper,
++            BoardRepository boardRepository,
++            CardRepository cardRepository
++    ) {
++        this.mockMvc = mockMvc;
++        this.objectMapper = objectMapper;
++        this.boardRepository = boardRepository;
++        this.cardRepository = cardRepository;
++    }
++
++    @Test
++    void memberEndpointsWithoutTokenReturn401() throws Exception {
++        mockMvc.perform(get("/api/boards/1/members"))
++                .andExpect(status().isUnauthorized())
++                .andExpect(jsonPath("$.status").value(401));
++
++        mockMvc.perform(post("/api/boards/1/members")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"email\":\"a@example.com\"}"))
++                .andExpect(status().isUnauthorized());
++
++        mockMvc.perform(patch("/api/boards/1/members/2")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"role\":\"OWNER\"}"))
++                .andExpect(status().isUnauthorized());
++
++        mockMvc.perform(delete("/api/boards/1/members/2"))
++                .andExpect(status().isUnauthorized());
++    }
++
++    @Test
++    void outsiderForbiddenAndMissingBoardOrMemberNotFound() throws Exception {
++        TestUser owner = registerUser("owner.sec@example.com", "Owner A");
++        TestUser outsider = registerUser("outsider.sec@example.com", "Outsider B");
++        Long boardId = createBoard(owner.token(), "Private Board");
++
++        mockMvc.perform(get("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(outsider.token())))
++                .andExpect(status().isForbidden())
++                .andExpect(jsonPath("$.status").value(403));
++
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(outsider.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new AddBoardMemberRequest(outsider.email(), null))))
++                .andExpect(status().isForbidden());
++
++        mockMvc.perform(get("/api/boards/999999/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token())))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/999999")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.OWNER))))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++
++        mockMvc.perform(delete("/api/boards/" + boardId + "/members/999999")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token())))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++    }
++
++    @Test
++    void ownerInvitesMemberByEmailAndMemberCollaboratesOnBoard() throws Exception {
++        TestUser owner = registerUser("owner.collab@example.com", "Owner A");
++        TestUser member = registerUser("member.collab@example.com", "Member B");
++        Long boardId = createBoard(owner.token(), "Team Board");
++        Long todoListId = createList(owner.token(), boardId, "Todo");
++        Long doingListId = createList(owner.token(), boardId, "Doing");
++
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"email\":\"  MEMBER.COLLAB@EXAMPLE.COM  \"}"))
++                .andExpect(status().isCreated())
++                .andExpect(jsonPath("$.userId").value(member.userId()))
++                .andExpect(jsonPath("$.email").value("member.collab@example.com"))
++                .andExpect(jsonPath("$.fullName").value("Member B"))
++                .andExpect(jsonPath("$.role").value("MEMBER"))
++                .andExpect(jsonPath("$.joinedAt").exists());
++
++        // Member sees board in GET /api/boards
++        mockMvc.perform(get("/api/boards")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token())))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1))
++                .andExpect(jsonPath("$[0].id").value(boardId))
++                .andExpect(jsonPath("$[0].myRole").value("MEMBER"));
++
++        // Member lists members: OWNER appears first
++        mockMvc.perform(get("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token())))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(2))
++                .andExpect(jsonPath("$[0].userId").value(owner.userId()))
++                .andExpect(jsonPath("$[0].role").value("OWNER"))
++                .andExpect(jsonPath("$[1].userId").value(member.userId()))
++                .andExpect(jsonPath("$[1].role").value("MEMBER"));
++
++        // Member creates, updates, and moves card on board
++        Long cardId = createCard(member.token(), todoListId, "Member Task", null, null);
++
++        mockMvc.perform(put("/api/cards/" + cardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(
++                                new UpdateCardRequest("Member Task Edited", "Details", member.userId(), null)
++                        )))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.title").value("Member Task Edited"))
++                .andExpect(jsonPath("$.assigneeId").value(member.userId()));
++
++        mockMvc.perform(patch("/api/cards/" + cardId + "/move")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new MoveCardRequest(doingListId, 0))))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.listId").value(doingListId))
++                .andExpect(jsonPath("$.position").value(1000));
++    }
++
++    @Test
++    void inviteErrorsAndMemberRoleRestrictions() throws Exception {
++        TestUser owner = registerUser("owner.err@example.com", "Owner A");
++        TestUser member = registerUser("member.err@example.com", "Member B");
++        TestUser third = registerUser("third.err@example.com", "User C");
++        Long boardId = createBoard(owner.token(), "Rules Board");
++
++        // Unknown email -> 404
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"email\":\"unknown@example.com\"}"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++
++        // Invalid enum role -> 400
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"email\":\"member.err@example.com\",\"role\":\"ADMIN\"}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400));
++
++        // Add member once -> 201
++        addMember(owner.token(), boardId, member.email(), BoardRole.MEMBER);
++
++        // Duplicate invite -> 409
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new AddBoardMemberRequest(member.email(), null))))
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.status").value(409));
++
++        // MEMBER cannot invite, change roles, or remove others -> 403
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new AddBoardMemberRequest(third.email(), null))))
++                .andExpect(status().isForbidden());
++
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/" + owner.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.MEMBER))))
++                .andExpect(status().isForbidden());
++
++        mockMvc.perform(delete("/api/boards/" + boardId + "/members/" + owner.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token())))
++                .andExpect(status().isForbidden());
++    }
++
++    @Test
++    void soleOwnerProtectionRoleChangeAndOwnerTransferSyncsBoardOwnerId() throws Exception {
++        TestUser ownerA = registerUser("ownera.role@example.com", "Owner A");
++        TestUser userB = registerUser("userb.role@example.com", "User B");
++        Long boardId = createBoard(ownerA.token(), "Ownership Board");
++
++        // Sole OWNER cannot demote self -> 400
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/" + ownerA.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.MEMBER))))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400));
++
++        // Sole OWNER cannot remove self -> 400
++        mockMvc.perform(delete("/api/boards/" + boardId + "/members/" + ownerA.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token())))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.status").value(400));
++
++        addMember(ownerA.token(), boardId, userB.email(), BoardRole.MEMBER);
++
++        // Promote userB to OWNER -> 200
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/" + userB.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.OWNER))))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.role").value("OWNER"));
++
++        // Demote userB back to MEMBER -> 200
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/" + userB.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.MEMBER))))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.role").value("MEMBER"));
++
++        // Promote userB to OWNER again, then ownerA leaves board -> 204 & board.ownerId synced to userB
++        mockMvc.perform(patch("/api/boards/" + boardId + "/members/" + userB.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token()))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new UpdateBoardMemberRoleRequest(BoardRole.OWNER))))
++                .andExpect(status().isOk());
++
++        mockMvc.perform(delete("/api/boards/" + boardId + "/members/" + ownerA.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token())))
++                .andExpect(status().isNoContent());
++
++        Board updatedBoard = boardRepository.findById(boardId).orElseThrow();
++        assertThat(updatedBoard.getOwner().getId()).isEqualTo(userB.userId());
++
++        // ownerA loses access -> 403
++        mockMvc.perform(get("/api/boards/" + boardId)
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerA.token())))
++                .andExpect(status().isForbidden());
++    }
++
++    @Test
++    void removingOrLeavingMemberClearsAssigneeOnlyInTargetBoard() throws Exception {
++        TestUser owner = registerUser("owner.clean@example.com", "Owner A");
++        TestUser member = registerUser("member.clean@example.com", "Member B");
++
++        Long board1Id = createBoard(owner.token(), "Board 1");
++        Long list1Id = createList(owner.token(), board1Id, "Todo 1");
++        addMember(owner.token(), board1Id, member.email(), BoardRole.MEMBER);
++        Long cardInBoard1 = createCard(owner.token(), list1Id, "Task in Board 1", member.userId(), null);
++
++        Long board2Id = createBoard(owner.token(), "Board 2");
++        Long list2Id = createList(owner.token(), board2Id, "Todo 2");
++        addMember(owner.token(), board2Id, member.email(), BoardRole.MEMBER);
++        Long cardInBoard2 = createCard(owner.token(), list2Id, "Task in Board 2", member.userId(), null);
++
++        // Owner removes member from Board 1 -> clears assignee on Board 1 only
++        mockMvc.perform(delete("/api/boards/" + board1Id + "/members/" + member.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(owner.token())))
++                .andExpect(status().isNoContent());
++
++        Card board1CardAfter = cardRepository.findById(cardInBoard1).orElseThrow();
++        Card board2CardAfter = cardRepository.findById(cardInBoard2).orElseThrow();
++        assertThat(board1CardAfter.getAssignee()).isNull();
++        assertThat(board2CardAfter.getAssignee()).isNotNull();
++        assertThat(board2CardAfter.getAssignee().getId()).isEqualTo(member.userId());
++
++        // Member leaves Board 2 themselves -> 204 & clears assignee on Board 2
++        mockMvc.perform(delete("/api/boards/" + board2Id + "/members/" + member.userId())
++                        .header(HttpHeaders.AUTHORIZATION, bearer(member.token())))
++                .andExpect(status().isNoContent());
++
++        Card board2CardAfterLeave = cardRepository.findById(cardInBoard2).orElseThrow();
++        assertThat(board2CardAfterLeave.getAssignee()).isNull();
++    }
++
++    private TestUser registerUser(String email, String fullName) throws Exception {
++        RegisterRequest request = new RegisterRequest(email, "Password123", fullName);
++        MvcResult result = mockMvc.perform(post("/api/auth/register")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(request)))
++                .andExpect(status().isCreated())
++                .andReturn();
++        JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
++        return new TestUser(
++                json.get("user").get("id").asLong(),
++                json.get("user").get("email").asText(),
++                json.get("accessToken").asText()
++        );
++    }
++
++    private Long createBoard(String token, String title) throws Exception {
++        MvcResult result = mockMvc.perform(post("/api/boards")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new CreateBoardRequest(title, null))))
++                .andExpect(status().isCreated())
++                .andReturn();
++        return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asLong();
++    }
++
++    private Long createList(String token, Long boardId, String title) throws Exception {
++        MvcResult result = mockMvc.perform(post("/api/boards/" + boardId + "/lists")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new CreateListRequest(title))))
++                .andExpect(status().isCreated())
++                .andReturn();
++        return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asLong();
++    }
++
++    private Long createCard(String token, Long listId, String title, Long assigneeId, java.time.Instant dueDate)
++            throws Exception {
++        MvcResult result = mockMvc.perform(post("/api/lists/" + listId + "/cards")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new CreateCardRequest(title, null, assigneeId, dueDate))))
++                .andExpect(status().isCreated())
++                .andReturn();
++        return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asLong();
++    }
++
++    private void addMember(String ownerToken, Long boardId, String email, BoardRole role) throws Exception {
++        mockMvc.perform(post("/api/boards/" + boardId + "/members")
++                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken))
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(objectMapper.writeValueAsString(new AddBoardMemberRequest(email, role))))
++                .andExpect(status().isCreated());
++    }
++
++    private String bearer(String token) {
++        return "Bearer " + token;
++    }
++
++    private record TestUser(Long userId, String email, String token) {
++    }
++}
+
+================================================================================
+3. Các lỗi gặp phải và cách đã xử lý
+================================================================================
+- Lần chạy test đầu tiên lỗi CardIntegrationTest.assignNonMemberOrInvalidDueDateReturns400: Do trong CardService.updateCard, dòng card.setTitle(...) chạy trước resolveAssignee(...), nên khi resolveAssignee ném 400 BadRequestException trong cùng @Transactional test, entity card trong Persistence Context đã bị gán tạm tiêu đề mới. Đã chuyển User assignee = resolveAssignee(boardId, request.assigneeId()); lên trước khi gán các field của card -> chạy lại đạt 60/60.
+
+================================================================================
+4. Những việc chưa làm được / cần thao tác bổ sung
+================================================================================
+- Không còn hạng mục nào bị chặn trong phạm vi Mốc 5A.
+- Chưa commit/push Mốc 5A lên GitHub (báo tôi nếu bạn muốn commit/push).

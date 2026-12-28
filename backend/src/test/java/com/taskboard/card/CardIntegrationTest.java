@@ -293,6 +293,95 @@ class CardIntegrationTest {
         assertThat(cardRepository.existsById(cardId)).isFalse();
     }
 
+    @Test
+    void createAndUpdateCardWithAssigneeAndDueDateIncludingPastDate() throws Exception {
+        TestUser alice = registerUser("alice.assign@example.com", "Alice Nguyen");
+        TestUser bob = registerUser("bob.assign@example.com", "Bob Tran");
+        Long boardId = createBoard(alice.token(), "Assign Board");
+        Long listId = createList(alice.token(), boardId, "Todo");
+        addMember(boardId, bob.userId(), BoardRole.MEMBER);
+
+        Instant futureDue = Instant.parse("2027-01-15T10:00:00Z");
+        Instant pastDue = Instant.parse("2020-01-01T00:00:00Z");
+
+        MvcResult created = mockMvc.perform(post("/api/lists/" + listId + "/cards")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new CreateCardRequest("Assigned Task", "Desc", bob.userId(), futureDue)
+                        )))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.assigneeId").value(bob.userId()))
+                .andExpect(jsonPath("$.dueDate").value(futureDue.toString()))
+                .andReturn();
+
+        Long cardId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
+
+        // Update with past dueDate -> allowed (200)
+        mockMvc.perform(put("/api/cards/" + cardId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new UpdateCardRequest("Overdue Task", "Still editable", alice.userId(), pastDue)
+                        )))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assigneeId").value(alice.userId()))
+                .andExpect(jsonPath("$.dueDate").value(pastDue.toString()));
+
+        // Clear assigneeId and dueDate -> null
+        mockMvc.perform(put("/api/cards/" + cardId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new UpdateCardRequest("Unassigned Task", null, null, null)
+                        )))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assigneeId").isEmpty())
+                .andExpect(jsonPath("$.dueDate").isEmpty());
+    }
+
+    @Test
+    void assignNonMemberOrInvalidDueDateReturns400() throws Exception {
+        TestUser alice = registerUser("alice.assign400@example.com", "Alice Nguyen");
+        TestUser outsider = registerUser("outsider.assign400@example.com", "Outsider");
+        Long boardId = createBoard(alice.token(), "Assign Validation Board");
+        Long listId = createList(alice.token(), boardId, "Todo");
+        Long cardId = createCard(alice.token(), listId, "Existing Card", "Desc");
+
+        // Create card with non-member assignee -> 400
+        mockMvc.perform(post("/api/lists/" + listId + "/cards")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new CreateCardRequest("Bad Assign", null, outsider.userId(), null)
+                        )))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        // Update card with non-member assignee -> 400 and DB unchanged
+        mockMvc.perform(put("/api/cards/" + cardId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new UpdateCardRequest("Should Not Save", "Desc", outsider.userId(), null)
+                        )))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        Card unchanged = cardRepository.findById(cardId).orElseThrow();
+        assertThat(unchanged.getTitle()).isEqualTo("Existing Card");
+        assertThat(unchanged.getAssignee()).isNull();
+
+        // Invalid ISO-8601 dueDate -> 400
+        mockMvc.perform(put("/api/cards/" + cardId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(alice.token()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Bad Date\",\"dueDate\":\"not-a-date\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"));
+    }
+
     private TestUser registerUser(String email, String fullName) throws Exception {
         RegisterRequest request = new RegisterRequest(email, "Password123", fullName);
         MvcResult result = mockMvc.perform(post("/api/auth/register")
