@@ -1,0 +1,1032 @@
+=== GIT DIFF (MODIFIED TRACKED FILES) ===
+diff --git a/.agent/rules/PROJECT.md b/.agent/rules/PROJECT.md
+index 719d3bf..9676138 100644
+--- a/.agent/rules/PROJECT.md
++++ b/.agent/rules/PROJECT.md
+@@ -27,4 +27,5 @@ Web giúp nhóm nhỏ theo dõi công việc theo bảng Kanban.
+ - **Mốc 3C (Hoàn thành - 2026-12-28):** Thêm `PATCH /api/cards/{cardId}/move` (`MoveCardRequest`, `BadRequestException`, `CardService.moveCard` chạy trong 1 `@Transactional`, tính vị trí khoảng cách lớn `1000` + tự động `rebalance` khi khoảng cách `< 2`, chặn chéo bảng `403`/`400`). 52/52 test (43 test cũ + 9 `CardMoveIntegrationTest`) và kiểm tra thực tế bằng `curl` đều đạt.
+ - **Mốc 4A (Hoàn thành - 2026-12-28):** Khởi tạo `frontend/` bằng React (Vite) + JavaScript + Tailwind CSS v4 (`@tailwindcss/vite`) + `lucide-react` trên cổng `5173`, lớp API tập trung `src/api/` (Axios interceptor gắn JWT + xử lý `401`), `AuthContext`, `ConfirmDialog` và 4 màn hình `/login`, `/register`, `/boards`, `/boards/:boardId` kết nối thật với Backend `8080`. `npm run build` pass, `52/52` backend test pass và toàn bộ 8/8 kịch bản E2E trên trình duyệt đều đạt.
+ - **Mốc 4B (Hoàn thành - 2026-12-28):** Tích hợp `@dnd-kit/core`, `@dnd-kit/sortable`, `@dnd-kit/utilities` kéo thả thẻ Kanban (`utils/kanbanDnd.js` tiền tố `list-`/`card-`, `SortableCard.jsx` tách khỏi `CardItem.jsx`, `DragOverlay`, optimistic update + rollback qua `dragSnapshotRef` khi `PATCH /api/cards/{cardId}/move` lỗi). `npm run build` pass, `52/52` backend test pass và đủ 6/6 kịch bản kéo thả + rollback E2E trên trình duyệt đều đạt.
+-- **Mốc 5A (Hoàn thành - 2026-12-28):** Thêm bộ API quản lý thành viên bảng (`/api/boards/{boardId}/members` — mời theo email, đổi vai trò `OWNER`/`MEMBER`, xóa/tự rời bảng kèm bảo vệ `OWNER` duy nhất, đồng bộ `boards.owner_id` và tự dọn `cards.assignee_id = null`) và mở rộng `CreateCardRequest`/`UpdateCardRequest` hỗ trợ `assigneeId` (kiểm tra thành viên bảng) & `dueDate`. 60/60 test (52 test cũ + 6 `BoardMemberIntegrationTest` + 2 `CardIntegrationTest`), Hibernate `validate` và kịch bản `curl` 2 tài khoản đều đạt.
+\ No newline at end of file
++- **Mốc 5A (Hoàn thành - 2026-12-28):** Thêm bộ API quản lý thành viên bảng (`/api/boards/{boardId}/members` — mời theo email, đổi vai trò `OWNER`/`MEMBER`, xóa/tự rời bảng kèm bảo vệ `OWNER` duy nhất, đồng bộ `boards.owner_id` và tự dọn `cards.assignee_id = null`) và mở rộng `CreateCardRequest`/`UpdateCardRequest` hỗ trợ `assigneeId` (kiểm tra thành viên bảng) & `dueDate`. 60/60 test (52 test cũ + 6 `BoardMemberIntegrationTest` + 2 `CardIntegrationTest`), Hibernate `validate` và kịch bản `curl` 2 tài khoản đều đạt.
++- **Mốc 5B (Hoàn thành - 2026-12-28):** Hoàn thiện giao diện làm việc nhóm trên `frontend/` (`memberApi.js`, `utils/cardMeta.js`, `BoardMembersModal.jsx`, mở rộng `BoardDetailPage`/`ListColumn`/`SortableCard`/`CardItem`/`CardModal` hỗ trợ mời thành viên, đổi vai trò, xóa/tự rời bảng qua `ConfirmDialog`, gán/gỡ người phụ trách & hạn chót phân màu quá hạn/sắp đến hạn, giữ nguyên `dnd-kit` và `GripVertical`). `npm run build` pass, `60/60` backend test pass và đủ 7/7 kịch bản E2E 2 tài khoản trên trình duyệt đều đạt.
+\ No newline at end of file
+diff --git a/frontend/src/components/CardItem.jsx b/frontend/src/components/CardItem.jsx
+index 659b81c..d09387c 100644
+--- a/frontend/src/components/CardItem.jsx
++++ b/frontend/src/components/CardItem.jsx
+@@ -1,6 +1,18 @@
+-import { AlignLeft, GripVertical } from 'lucide-react';
++import { AlignLeft, Calendar, GripVertical } from 'lucide-react';
++import { getDueDateMeta, getInitials } from '../utils/cardMeta';
+ 
+-export default function CardItem({ card, isDragging = false, isOverlay = false }) {
++const DUE_BADGE_STYLES = {
++  overdue: 'border-red-200 bg-red-50 text-red-700',
++  soon: 'border-amber-200 bg-amber-50 text-amber-700',
++  normal: 'border-slate-200 bg-slate-100 text-slate-600',
++};
++
++export default function CardItem({
++  card,
++  assignee = null,
++  isDragging = false,
++  isOverlay = false,
++}) {
+   const stateClasses = isOverlay
+     ? 'cursor-grabbing border-indigo-400 shadow-lg ring-2 ring-indigo-500/40 rotate-1'
+     : isDragging
+@@ -11,6 +23,9 @@ export default function CardItem({ card, isDragging = false, isOverlay = false }
+     ? 'text-indigo-500'
+     : 'text-slate-300 transition-colors group-hover:text-slate-500';
+ 
++  const dueMeta = getDueDateMeta(card.dueDate);
++  const hasMeta = Boolean(dueMeta || assignee);
++
+   return (
+     <div
+       className={`group flex w-full items-start gap-2 rounded-lg border bg-white p-3 text-left transition-all ${stateClasses}`}
+@@ -27,6 +42,30 @@ export default function CardItem({ card, isDragging = false, isOverlay = false }
+             <span className="truncate">{card.description}</span>
+           </div>
+         )}
++        {hasMeta && (
++          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
++            {dueMeta && (
++              <span
++                data-due-status={dueMeta.status}
++                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${DUE_BADGE_STYLES[dueMeta.status]}`}
++              >
++                <Calendar aria-hidden="true" className="h-3 w-3 shrink-0" />
++                <span>{dueMeta.label}</span>
++              </span>
++            )}
++            {assignee && (
++              <span
++                title={assignee.fullName}
++                className="inline-flex items-center gap-1 rounded-full bg-slate-100 py-0.5 pr-2 pl-0.5 text-[11px] font-medium text-slate-700"
++              >
++                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[10px] font-semibold text-indigo-700">
++                  {getInitials(assignee.fullName)}
++                </span>
++                <span className="max-w-28 truncate">{assignee.fullName}</span>
++              </span>
++            )}
++          </div>
++        )}
+       </div>
+     </div>
+   );
+diff --git a/frontend/src/components/CardModal.jsx b/frontend/src/components/CardModal.jsx
+index abcf13e..7ca5a83 100644
+--- a/frontend/src/components/CardModal.jsx
++++ b/frontend/src/components/CardModal.jsx
+@@ -1,10 +1,24 @@
+ import { useEffect, useState } from 'react';
+-import { Trash2, X } from 'lucide-react';
++import { Calendar, Trash2, User, X } from 'lucide-react';
++import {
++  fromDateTimeLocalValue,
++  getDueDateMeta,
++  toDateTimeLocalValue,
++} from '../utils/cardMeta';
+ import ConfirmDialog from './ConfirmDialog';
+ 
+-export default function CardModal({ isOpen, card, onClose, onSave, onDelete }) {
++export default function CardModal({
++  isOpen,
++  card,
++  members = [],
++  onClose,
++  onSave,
++  onDelete,
++}) {
+   const [title, setTitle] = useState('');
+   const [description, setDescription] = useState('');
++  const [assigneeId, setAssigneeId] = useState('');
++  const [dueDateInput, setDueDateInput] = useState('');
+   const [error, setError] = useState('');
+   const [fieldErrors, setFieldErrors] = useState({});
+   const [isSaving, setIsSaving] = useState(false);
+@@ -15,11 +29,16 @@ export default function CardModal({ isOpen, card, onClose, onSave, onDelete }) {
+     if (isOpen && card) {
+       setTitle(card.title || '');
+       setDescription(card.description || '');
++      const hasMatchingMember =
++        card.assigneeId != null &&
++        members.some((member) => member.userId === card.assigneeId);
++      setAssigneeId(hasMatchingMember ? String(card.assigneeId) : '');
++      setDueDateInput(toDateTimeLocalValue(card.dueDate));
+       setError('');
+       setFieldErrors({});
+       setIsConfirmOpen(false);
+     }
+-  }, [isOpen, card]);
++  }, [isOpen, card, members]);
+ 
+   useEffect(() => {
+     if (!isOpen) return undefined;
+@@ -38,6 +57,8 @@ export default function CardModal({ isOpen, card, onClose, onSave, onDelete }) {
+     return null;
+   }
+ 
++  const previewDueMeta = getDueDateMeta(fromDateTimeLocalValue(dueDateInput));
++
+   async function handleSubmit(event) {
+     event.preventDefault();
+     setError('');
+@@ -45,7 +66,12 @@ export default function CardModal({ isOpen, card, onClose, onSave, onDelete }) {
+     setIsSaving(true);
+ 
+     try {
+-      await onSave(card.id, { title, description });
++      await onSave(card.id, {
++        title,
++        description,
++        assigneeId: assigneeId === '' ? null : Number(assigneeId),
++        dueDate: fromDateTimeLocalValue(dueDateInput),
++      });
+       onClose();
+     } catch (err) {
+       setError(err.message || 'Không thể cập nhật thẻ');
+@@ -148,6 +174,72 @@ export default function CardModal({ isOpen, card, onClose, onSave, onDelete }) {
+               )}
+             </div>
+ 
++            <div className="grid gap-4 sm:grid-cols-2">
++              <div>
++                <label
++                  htmlFor="card-assignee-select"
++                  className="flex items-center gap-1.5 text-sm font-medium text-slate-700"
++                >
++                  <User className="h-3.5 w-3.5 text-slate-500" />
++                  <span>Người phụ trách</span>
++                </label>
++                <select
++                  id="card-assignee-select"
++                  value={assigneeId}
++                  onChange={(event) => setAssigneeId(event.target.value)}
++                  disabled={isSaving || isDeleting}
++                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
++                >
++                  <option value="">Chưa giao</option>
++                  {members.map((member) => (
++                    <option key={member.userId} value={String(member.userId)}>
++                      {member.fullName} — {member.email}
++                    </option>
++                  ))}
++                </select>
++              </div>
++
++              <div>
++                <div className="flex items-center justify-between gap-2">
++                  <label
++                    htmlFor="card-duedate-input"
++                    className="flex items-center gap-1.5 text-sm font-medium text-slate-700"
++                  >
++                    <Calendar className="h-3.5 w-3.5 text-slate-500" />
++                    <span>Hạn chót</span>
++                    {previewDueMeta?.status === 'overdue' && (
++                      <span className="rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-700">
++                        Quá hạn
++                      </span>
++                    )}
++                    {previewDueMeta?.status === 'soon' && (
++                      <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
++                        Sắp đến hạn
++                      </span>
++                    )}
++                  </label>
++                  {dueDateInput && (
++                    <button
++                      type="button"
++                      disabled={isSaving || isDeleting}
++                      onClick={() => setDueDateInput('')}
++                      className="text-xs font-medium text-slate-500 hover:text-red-600 disabled:opacity-50"
++                    >
++                      Xóa hạn
++                    </button>
++                  )}
++                </div>
++                <input
++                  id="card-duedate-input"
++                  type="datetime-local"
++                  value={dueDateInput}
++                  onChange={(event) => setDueDateInput(event.target.value)}
++                  disabled={isSaving || isDeleting}
++                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
++                />
++              </div>
++            </div>
++
+             <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+               <button
+                 type="button"
+diff --git a/frontend/src/components/ListColumn.jsx b/frontend/src/components/ListColumn.jsx
+index e9a5d7e..1596393 100644
+--- a/frontend/src/components/ListColumn.jsx
++++ b/frontend/src/components/ListColumn.jsx
+@@ -7,6 +7,7 @@ import SortableCard from './SortableCard';
+ 
+ export default function ListColumn({
+   list,
++  membersById = {},
+   onRenameList,
+   onDeleteList,
+   onCreateCard,
+@@ -172,6 +173,7 @@ export default function ListColumn({
+               <SortableCard
+                 key={card.id}
+                 card={card}
++                assignee={card.assigneeId ? membersById[card.assigneeId] || null : null}
+                 onSelectCard={onSelectCard}
+                 disabled={isDragDisabled}
+               />
+diff --git a/frontend/src/components/SortableCard.jsx b/frontend/src/components/SortableCard.jsx
+index 2acf5ce..8c42f4c 100644
+--- a/frontend/src/components/SortableCard.jsx
++++ b/frontend/src/components/SortableCard.jsx
+@@ -3,7 +3,12 @@ import { CSS } from '@dnd-kit/utilities';
+ import { toCardDndId } from '../utils/kanbanDnd';
+ import CardItem from './CardItem';
+ 
+-export default function SortableCard({ card, onSelectCard, disabled = false }) {
++export default function SortableCard({
++  card,
++  assignee = null,
++  onSelectCard,
++  disabled = false,
++}) {
+   const {
+     attributes,
+     listeners,
+@@ -52,7 +57,7 @@ export default function SortableCard({ card, onSelectCard, disabled = false }) {
+       data-card-id={card.id}
+       className="touch-none select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
+     >
+-      <CardItem card={card} isDragging={isDragging} />
++      <CardItem card={card} assignee={assignee} isDragging={isDragging} />
+     </div>
+   );
+ }
+diff --git a/frontend/src/pages/BoardDetailPage.jsx b/frontend/src/pages/BoardDetailPage.jsx
+index f1cf9ea..9a74dfc 100644
+--- a/frontend/src/pages/BoardDetailPage.jsx
++++ b/frontend/src/pages/BoardDetailPage.jsx
+@@ -1,5 +1,5 @@
+-import { useCallback, useEffect, useRef, useState } from 'react';
+-import { Link, useParams } from 'react-router-dom';
++import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import { Link, useNavigate, useParams } from 'react-router-dom';
+ import {
+   DndContext,
+   DragOverlay,
+@@ -11,10 +11,12 @@ import {
+   useSensors,
+ } from '@dnd-kit/core';
+ import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+-import { ArrowLeft, Plus } from 'lucide-react';
++import { ArrowLeft, Plus, Users } from 'lucide-react';
+ import * as boardApi from '../api/boardApi';
+ import * as listApi from '../api/listApi';
+ import * as cardApi from '../api/cardApi';
++import * as memberApi from '../api/memberApi';
++import { useAuth } from '../context/AuthContext';
+ import {
+   cloneLists,
+   findCardLocation,
+@@ -22,10 +24,12 @@ import {
+   parseDndId,
+   toCardDndId,
+ } from '../utils/kanbanDnd';
++import { getInitials, sortBoardMembers } from '../utils/cardMeta';
+ import Navbar from '../components/Navbar';
+ import ListColumn from '../components/ListColumn';
+ import CardItem from '../components/CardItem';
+ import CardModal from '../components/CardModal';
++import BoardMembersModal from '../components/BoardMembersModal';
+ import ConfirmDialog from '../components/ConfirmDialog';
+ 
+ function shouldInsertAfter(active, over) {
+@@ -40,9 +44,12 @@ function shouldInsertAfter(active, over) {
+ 
+ export default function BoardDetailPage() {
+   const { boardId } = useParams();
++  const navigate = useNavigate();
++  const { user } = useAuth();
+ 
+   const [board, setBoard] = useState(null);
+   const [lists, setLists] = useState([]);
++  const [members, setMembers] = useState([]);
+   const [isLoading, setIsLoading] = useState(true);
+   const [loadError, setLoadError] = useState('');
+   const [actionError, setActionError] = useState('');
+@@ -55,6 +62,7 @@ export default function BoardDetailPage() {
+   const [isDeletingList, setIsDeletingList] = useState(false);
+ 
+   const [selectedCard, setSelectedCard] = useState(null);
++  const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
+ 
+   const [activeCard, setActiveCard] = useState(null);
+   const [isMovingCard, setIsMovingCard] = useState(false);
+@@ -62,6 +70,14 @@ export default function BoardDetailPage() {
+   const listsRef = useRef(lists);
+   listsRef.current = lists;
+ 
++  const membersById = useMemo(() => {
++    const map = {};
++    for (const member of members) {
++      map[member.userId] = member;
++    }
++    return map;
++  }, [members]);
++
+   const updateLists = useCallback((nextOrUpdater) => {
+     const resolved =
+       typeof nextOrUpdater === 'function'
+@@ -132,13 +148,15 @@ export default function BoardDetailPage() {
+       setActionError('');
+ 
+       try {
+-        const [boardData, listsData] = await Promise.all([
++        const [boardData, listsData, membersData] = await Promise.all([
+           boardApi.getBoardById(boardId),
+           listApi.getBoardLists(boardId),
++          memberApi.getBoardMembers(boardId),
+         ]);
+         if (active) {
+           setBoard(boardData);
+           updateLists(listsData);
++          setMembers(sortBoardMembers(membersData));
+         }
+       } catch (err) {
+         if (active) {
+@@ -293,6 +311,47 @@ export default function BoardDetailPage() {
+     }
+   }
+ 
++  async function handleAddMember(payload) {
++    const added = await memberApi.addBoardMember(boardId, payload);
++    setMembers((prev) => sortBoardMembers([...prev, added]));
++    return added;
++  }
++
++  async function handleUpdateMemberRole(targetUserId, payload) {
++    const updated = await memberApi.updateBoardMemberRole(boardId, targetUserId, payload);
++    setMembers((prev) =>
++      sortBoardMembers(
++        prev.map((member) => (member.userId === targetUserId ? updated : member))
++      )
++    );
++    if (user && targetUserId === user.id) {
++      setBoard((prev) => (prev ? { ...prev, myRole: updated.role } : prev));
++    }
++    return updated;
++  }
++
++  async function handleRemoveMember(targetUserId) {
++    await memberApi.removeBoardMember(boardId, targetUserId);
++    if (user && targetUserId === user.id) {
++      setIsMembersModalOpen(false);
++      navigate('/boards', { replace: true });
++      return;
++    }
++
++    setMembers((prev) => prev.filter((member) => member.userId !== targetUserId));
++    updateLists((prev) =>
++      prev.map((list) => ({
++        ...list,
++        cards: list.cards.map((card) =>
++          card.assigneeId === targetUserId ? { ...card, assigneeId: null } : card
++        ),
++      }))
++    );
++    setSelectedCard((prev) =>
++      prev && prev.assigneeId === targetUserId ? { ...prev, assigneeId: null } : prev
++    );
++  }
++
+   async function handleCreateList(event) {
+     event.preventDefault();
+     setListError('');
+@@ -367,6 +426,8 @@ export default function BoardDetailPage() {
+     setSelectedCard(null);
+   }
+ 
++  const previewMembers = members.slice(0, 3);
++
+   return (
+     <div className="flex min-h-screen flex-col bg-slate-50">
+       <Navbar />
+@@ -404,7 +465,13 @@ export default function BoardDetailPage() {
+                 <div>
+                   <div className="flex items-center gap-2">
+                     <h1 className="text-xl font-bold text-slate-900">{board.title}</h1>
+-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
++                    <span
++                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
++                        board.myRole === 'OWNER'
++                          ? 'bg-indigo-50 text-indigo-700'
++                          : 'bg-slate-100 text-slate-600'
++                      }`}
++                    >
+                       {board.myRole}
+                     </span>
+                   </div>
+@@ -413,6 +480,36 @@ export default function BoardDetailPage() {
+                   )}
+                 </div>
+               </div>
++
++              <div className="flex items-center gap-2.5">
++                {previewMembers.length > 0 && (
++                  <div className="hidden items-center -space-x-2 sm:flex">
++                    {previewMembers.map((member) => (
++                      <span
++                        key={member.userId}
++                        title={`${member.fullName} (${member.role})`}
++                        className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-indigo-100 text-[11px] font-semibold text-indigo-700"
++                      >
++                        {getInitials(member.fullName)}
++                      </span>
++                    ))}
++                    {members.length > 3 && (
++                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-200 text-[11px] font-semibold text-slate-700">
++                        +{members.length - 3}
++                      </span>
++                    )}
++                  </div>
++                )}
++
++                <button
++                  type="button"
++                  onClick={() => setIsMembersModalOpen(true)}
++                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
++                >
++                  <Users className="h-4 w-4" />
++                  <span>Thành viên ({members.length})</span>
++                </button>
++              </div>
+             </div>
+           </div>
+ 
+@@ -439,6 +536,7 @@ export default function BoardDetailPage() {
+                   <ListColumn
+                     key={list.id}
+                     list={list}
++                    membersById={membersById}
+                     onRenameList={handleRenameList}
+                     onDeleteList={setListToDelete}
+                     onCreateCard={handleCreateCard}
+@@ -472,7 +570,15 @@ export default function BoardDetailPage() {
+               </div>
+ 
+               <DragOverlay>
+-                {activeCard ? <CardItem card={activeCard} isOverlay /> : null}
++                {activeCard ? (
++                  <CardItem
++                    card={activeCard}
++                    assignee={
++                      activeCard.assigneeId ? membersById[activeCard.assigneeId] || null : null
++                    }
++                    isOverlay
++                  />
++                ) : null}
+               </DragOverlay>
+             </DndContext>
+           </main>
+@@ -482,11 +588,26 @@ export default function BoardDetailPage() {
+       <CardModal
+         isOpen={Boolean(selectedCard)}
+         card={selectedCard}
++        members={members}
+         onClose={() => setSelectedCard(null)}
+         onSave={handleUpdateCard}
+         onDelete={handleDeleteCard}
+       />
+ 
++      {board && (
++        <BoardMembersModal
++          isOpen={isMembersModalOpen}
++          boardTitle={board.title}
++          members={members}
++          currentUserId={user?.id}
++          myRole={board.myRole}
++          onClose={() => setIsMembersModalOpen(false)}
++          onAddMember={handleAddMember}
++          onUpdateRole={handleUpdateMemberRole}
++          onRemoveMember={handleRemoveMember}
++        />
++      )}
++
+       <ConfirmDialog
+         isOpen={Boolean(listToDelete)}
+         title="Xóa cột"
+
+=== NEW UNTRACKED FILES (MILESTONE 5B) ===
+diff --git a/frontend/src/api/memberApi.js b/frontend/src/api/memberApi.js
+new file mode 100644
+index 0000000..8db9f65
+--- /dev/null
++++ b/frontend/src/api/memberApi.js
+@@ -0,0 +1,20 @@
++import apiClient from './client';
++
++export async function getBoardMembers(boardId) {
++  const response = await apiClient.get(`/api/boards/${boardId}/members`);
++  return response.data;
++}
++
++export async function addBoardMember(boardId, data) {
++  const response = await apiClient.post(`/api/boards/${boardId}/members`, data);
++  return response.data;
++}
++
++export async function updateBoardMemberRole(boardId, userId, data) {
++  const response = await apiClient.patch(`/api/boards/${boardId}/members/${userId}`, data);
++  return response.data;
++}
++
++export async function removeBoardMember(boardId, userId) {
++  await apiClient.delete(`/api/boards/${boardId}/members/${userId}`);
++}
+diff --git a/frontend/src/utils/cardMeta.js b/frontend/src/utils/cardMeta.js
+new file mode 100644
+index 0000000..c418ce8
+--- /dev/null
++++ b/frontend/src/utils/cardMeta.js
+@@ -0,0 +1,100 @@
++const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
++
++function pad2(value) {
++  return String(value).padStart(2, '0');
++}
++
++export function getInitials(fullName) {
++  if (!fullName || typeof fullName !== 'string') {
++    return '?';
++  }
++  const parts = fullName
++    .trim()
++    .split(/\s+/)
++    .filter(Boolean);
++  if (parts.length === 0) {
++    return '?';
++  }
++  if (parts.length === 1) {
++    return parts[0].slice(0, 2).toUpperCase();
++  }
++  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
++}
++
++export function toDateTimeLocalValue(isoString) {
++  if (!isoString) {
++    return '';
++  }
++  const date = new Date(isoString);
++  if (Number.isNaN(date.getTime())) {
++    return '';
++  }
++  const year = date.getFullYear();
++  const month = pad2(date.getMonth() + 1);
++  const day = pad2(date.getDate());
++  const hours = pad2(date.getHours());
++  const minutes = pad2(date.getMinutes());
++  return `${year}-${month}-${day}T${hours}:${minutes}`;
++}
++
++export function fromDateTimeLocalValue(localValue) {
++  if (!localValue || typeof localValue !== 'string' || !localValue.trim()) {
++    return null;
++  }
++  const date = new Date(localValue);
++  if (Number.isNaN(date.getTime())) {
++    return null;
++  }
++  return date.toISOString();
++}
++
++export function getDueDateMeta(isoString, now = new Date()) {
++  if (!isoString) {
++    return null;
++  }
++  const dueDate = new Date(isoString);
++  if (Number.isNaN(dueDate.getTime())) {
++    return null;
++  }
++
++  const sameYear = dueDate.getFullYear() === now.getFullYear();
++  const datePart = dueDate.toLocaleDateString('vi-VN', {
++    day: '2-digit',
++    month: '2-digit',
++    ...(sameYear ? {} : { year: 'numeric' }),
++  });
++  const timePart = dueDate.toLocaleTimeString('vi-VN', {
++    hour: '2-digit',
++    minute: '2-digit',
++    hour12: false,
++  });
++  const label = `${datePart} ${timePart}`;
++
++  const diffMs = dueDate.getTime() - now.getTime();
++  let status = 'normal';
++  if (diffMs < 0) {
++    status = 'overdue';
++  } else if (diffMs <= TWENTY_FOUR_HOURS_MS) {
++    status = 'soon';
++  }
++
++  return { label, status };
++}
++
++export function sortBoardMembers(members) {
++  return [...members].sort((a, b) => {
++    const roleRankA = a.role === 'OWNER' ? 0 : 1;
++    const roleRankB = b.role === 'OWNER' ? 0 : 1;
++    if (roleRankA !== roleRankB) {
++      return roleRankA - roleRankB;
++    }
++
++    const joinedA = a.joinedAt ? new Date(a.joinedAt).getTime() : 0;
++    const joinedB = b.joinedAt ? new Date(b.joinedAt).getTime() : 0;
++    if (joinedA !== joinedB) {
++      return joinedA - joinedB;
++    }
++
++    return (a.userId || 0) - (b.userId || 0);
++  });
++}
+diff --git a/frontend/src/components/BoardMembersModal.jsx b/frontend/src/components/BoardMembersModal.jsx
+new file mode 100644
+index 0000000..f48af84
+--- /dev/null
++++ b/frontend/src/components/BoardMembersModal.jsx
+@@ -0,0 +1,356 @@
++import { useEffect, useState } from 'react';
++import { Crown, LogOut, Trash2, UserPlus, Users, X } from 'lucide-react';
++import { getInitials } from '../utils/cardMeta';
++import ConfirmDialog from './ConfirmDialog';
++
++export default function BoardMembersModal({
++  isOpen,
++  boardTitle,
++  members = [],
++  currentUserId,
++  myRole,
++  onClose,
++  onAddMember,
++  onUpdateRole,
++  onRemoveMember,
++}) {
++  const [inviteEmail, setInviteEmail] = useState('');
++  const [inviteRole, setInviteRole] = useState('MEMBER');
++  const [inviteError, setInviteError] = useState('');
++  const [inviteSuccess, setInviteSuccess] = useState('');
++  const [isInviting, setIsInviting] = useState(false);
++
++  const [actionError, setActionError] = useState('');
++  const [updatingUserId, setUpdatingUserId] = useState(null);
++  const [memberToRemove, setMemberToRemove] = useState(null);
++  const [isRemoving, setIsRemoving] = useState(false);
++
++  const isBusy = isInviting || updatingUserId !== null || isRemoving;
++
++  useEffect(() => {
++    if (isOpen) {
++      setInviteEmail('');
++      setInviteRole('MEMBER');
++      setInviteError('');
++      setInviteSuccess('');
++      setActionError('');
++      setUpdatingUserId(null);
++      setMemberToRemove(null);
++      setIsRemoving(false);
++    }
++  }, [isOpen]);
++
++  useEffect(() => {
++    if (!isOpen) return undefined;
++
++    function handleKeyDown(event) {
++      if (event.key === 'Escape' && !isBusy && !memberToRemove) {
++        onClose();
++      }
++    }
++
++    window.addEventListener('keydown', handleKeyDown);
++    return () => window.removeEventListener('keydown', handleKeyDown);
++  }, [isOpen, isBusy, memberToRemove, onClose]);
++
++  if (!isOpen) {
++    return null;
++  }
++
++  const isOwner = myRole === 'OWNER';
++  const ownerCount = members.filter((member) => member.role === 'OWNER').length;
++
++  async function handleInviteSubmit(event) {
++    event.preventDefault();
++    setInviteError('');
++    setInviteSuccess('');
++    setActionError('');
++    setIsInviting(true);
++
++    try {
++      const added = await onAddMember({ email: inviteEmail, role: inviteRole });
++      setInviteEmail('');
++      setInviteRole('MEMBER');
++      setInviteSuccess(`Đã thêm ${added.fullName} vào bảng`);
++    } catch (err) {
++      setInviteError(err.fieldErrors?.email || err.message || 'Không thể mời thành viên');
++    } finally {
++      setIsInviting(false);
++    }
++  }
++
++  async function handleRoleChange(member, nextRole) {
++    if (member.role === nextRole) return;
++    setActionError('');
++    setInviteSuccess('');
++    setUpdatingUserId(member.userId);
++
++    try {
++      await onUpdateRole(member.userId, { role: nextRole });
++    } catch (err) {
++      setActionError(err.message || 'Không thể cập nhật vai trò thành viên');
++    } finally {
++      setUpdatingUserId(null);
++    }
++  }
++
++  async function handleConfirmRemove() {
++    if (!memberToRemove) return;
++    setActionError('');
++    setInviteSuccess('');
++    setIsRemoving(true);
++
++    try {
++      await onRemoveMember(memberToRemove.userId);
++      setMemberToRemove(null);
++    } catch (err) {
++      setActionError(err.message || 'Không thể xóa thành viên khỏi bảng');
++      setMemberToRemove(null);
++    } finally {
++      setIsRemoving(false);
++    }
++  }
++
++  const isSelfRemove = Boolean(memberToRemove && memberToRemove.userId === currentUserId);
++
++  return (
++    <>
++      <div
++        className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
++        role="dialog"
++        aria-modal="true"
++        aria-labelledby="board-members-modal-title"
++        onClick={() => {
++          if (!isBusy && !memberToRemove) {
++            onClose();
++          }
++        }}
++      >
++        <div
++          className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl"
++          onClick={(event) => event.stopPropagation()}
++        >
++          <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
++            <div className="flex items-center gap-2.5 min-w-0">
++              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
++                <Users className="h-5 w-5" />
++              </div>
++              <div className="min-w-0">
++                <h2
++                  id="board-members-modal-title"
++                  className="truncate text-base font-semibold text-slate-900"
++                >
++                  Thành viên bảng ({members.length})
++                </h2>
++                <p className="truncate text-xs text-slate-500">{boardTitle}</p>
++              </div>
++            </div>
++
++            <button
++              type="button"
++              disabled={isBusy}
++              onClick={onClose}
++              aria-label="Đóng"
++              className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
++            >
++              <X className="h-5 w-5" />
++            </button>
++          </div>
++
++          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
++            {isOwner && (
++              <form
++                onSubmit={handleInviteSubmit}
++                className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5"
++                noValidate
++              >
++                <div className="flex items-center gap-1.5 text-sm font-medium text-slate-800">
++                  <UserPlus className="h-4 w-4 text-indigo-600" />
++                  <span>Mời thành viên mới</span>
++                </div>
++
++                <div className="flex flex-col gap-2 sm:flex-row">
++                  <input
++                    type="email"
++                    value={inviteEmail}
++                    onChange={(event) => setInviteEmail(event.target.value)}
++                    disabled={isInviting}
++                    placeholder="Nhập email thành viên..."
++                    aria-label="Email thành viên"
++                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
++                  />
++                  <select
++                    value={inviteRole}
++                    onChange={(event) => setInviteRole(event.target.value)}
++                    disabled={isInviting}
++                    aria-label="Vai trò khi mời"
++                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:bg-slate-100"
++                  >
++                    <option value="MEMBER">MEMBER</option>
++                    <option value="OWNER">OWNER</option>
++                  </select>
++                  <button
++                    type="submit"
++                    disabled={isInviting}
++                    className="inline-flex shrink-0 items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
++                  >
++                    {isInviting ? 'Đang mời...' : 'Mời'}
++                  </button>
++                </div>
++
++                {inviteError && (
++                  <div
++                    role="alert"
++                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
++                  >
++                    {inviteError}
++                  </div>
++                )}
++                {inviteSuccess && (
++                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
++                    {inviteSuccess}
++                  </div>
++                )}
++              </form>
++            )}
++
++            {actionError && (
++              <div
++                role="alert"
++                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
++              >
++                {actionError}
++              </div>
++            )}
++
++            <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
++              {members.map((member) => {
++                const isSelf = member.userId === currentUserId;
++                const isSoleOwner = member.role === 'OWNER' && ownerCount <= 1;
++                const isUpdatingThis = updatingUserId === member.userId;
++
++                return (
++                  <div
++                    key={member.userId}
++                    data-member-id={member.userId}
++                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
++                  >
++                    <div className="flex min-w-0 flex-1 items-center gap-3">
++                      <div
++                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
++                          member.role === 'OWNER'
++                            ? 'bg-indigo-100 text-indigo-700'
++                            : 'bg-slate-100 text-slate-700'
++                        }`}
++                      >
++                        {getInitials(member.fullName)}
++                      </div>
++                      <div className="min-w-0 flex-1">
++                        <div className="flex items-center gap-1.5">
++                          <span className="truncate text-sm font-medium text-slate-900">
++                            {member.fullName}
++                          </span>
++                          {isSelf && (
++                            <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
++                              Bạn
++                            </span>
++                          )}
++                          {member.role === 'OWNER' && (
++                            <Crown
++                              aria-hidden="true"
++                              className="h-3.5 w-3.5 shrink-0 text-amber-500"
++                            />
++                          )}
++                        </div>
++                        <p className="truncate text-xs text-slate-500">{member.email}</p>
++                      </div>
++                    </div>
++
++                    <div className="flex shrink-0 items-center gap-2">
++                      {isOwner ? (
++                        <select
++                          value={member.role}
++                          onChange={(event) => handleRoleChange(member, event.target.value)}
++                          disabled={isSoleOwner || isUpdatingThis || isRemoving}
++                          aria-label={`Vai trò của ${member.fullName}`}
++                          title={
++                            isSoleOwner
++                              ? 'Bảng phải có ít nhất một chủ sở hữu'
++                              : 'Đổi vai trò thành viên'
++                          }
++                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
++                        >
++                          <option value="OWNER">OWNER</option>
++                          <option value="MEMBER">MEMBER</option>
++                        </select>
++                      ) : (
++                        <span
++                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${
++                            member.role === 'OWNER'
++                              ? 'bg-indigo-50 text-indigo-700'
++                              : 'bg-slate-100 text-slate-600'
++                          }`}
++                        >
++                          {member.role}
++                        </span>
++                      )}
++
++                      {isSelf ? (
++                        <button
++                          type="button"
++                          disabled={isSoleOwner || isBusy}
++                          onClick={() => setMemberToRemove(member)}
++                          title={
++                            isSoleOwner
++                              ? 'Bảng phải có ít nhất một chủ sở hữu'
++                              : 'Rời khỏi bảng này'
++                          }
++                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-white"
++                        >
++                          <LogOut className="h-3.5 w-3.5" />
++                          <span>Rời bảng</span>
++                        </button>
++                      ) : isOwner ? (
++                        <button
++                          type="button"
++                          disabled={isBusy}
++                          onClick={() => setMemberToRemove(member)}
++                          aria-label={`Xóa thành viên ${member.fullName}`}
++                          className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
++                        >
++                          <Trash2 className="h-4 w-4" />
++                        </button>
++                      ) : null}
++                    </div>
++                  </div>
++                );
++              })}
++            </div>
++
++            {isOwner && ownerCount <= 1 && (
++              <p className="text-xs text-slate-500">
++                Bạn hiện là chủ sở hữu (OWNER) duy nhất của bảng. Hãy thăng quyền một thành viên khác lên OWNER trước khi hạ quyền hoặc rời bảng.
++              </p>
++            )}
++          </div>
++        </div>
++      </div>
++
++      <ConfirmDialog
++        isOpen={Boolean(memberToRemove)}
++        title={isSelfRemove ? 'Rời khỏi bảng' : 'Xóa thành viên khỏi bảng'}
++        message={
++          memberToRemove
++            ? isSelfRemove
++              ? `Bạn có chắc chắn muốn rời khỏi bảng "${boardTitle}"? Bạn sẽ mất quyền truy cập bảng và các thẻ đang giao cho bạn trong bảng sẽ được gỡ người phụ trách.`
++              : `Bạn có chắc chắn muốn xóa ${memberToRemove.fullName} khỏi bảng? Các thẻ đang giao cho người này trong bảng sẽ được tự động gỡ người phụ trách.`
++            : ''
++        }
++        confirmLabel={isSelfRemove ? 'Rời bảng' : 'Xóa thành viên'}
++        isLoading={isRemoving}
++        onConfirm={handleConfirmRemove}
++        onCancel={() => setMemberToRemove(null)}
++      />
++    </>
++  );
++}
+
+================================================================================
+3. Các lỗi gặp phải và cách đã xử lý
+================================================================================
+- Không gặp lỗi biên dịch, lỗi build, lỗi console hay lỗi logic nào trong Mốc 5B — toàn bộ 7/7 kịch bản E2E đạt ngay lần chạy đầu.
+
+================================================================================
+4. Những việc chưa làm được / cần thao tác bổ sung
+================================================================================
+- Không còn hạng mục nào bị chặn trong phạm vi Mốc 5B.
+- Chưa commit/push Mốc 5B lên GitHub (báo tôi nếu bạn muốn bật lại 2 server để test tay hoặc commit/push).

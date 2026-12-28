@@ -7,6 +7,7 @@ import SortableCard from './SortableCard';
 
 export default function ListColumn({
   list,
+  membersById = {},
   onRenameList,
   onDeleteList,
   onCreateCard,
@@ -172,6 +173,7 @@ export default function ListColumn({
               <SortableCard
                 key={card.id}
                 card={card}
+                assignee={card.assigneeId ? membersById[card.assigneeId] || null : null}
                 onSelectCard={onSelectCard}
                 disabled={isDragDisabled}
               />

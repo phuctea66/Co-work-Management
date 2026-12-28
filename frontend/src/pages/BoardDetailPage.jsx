@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   DndContext,
   DragOverlay,
@@ -11,10 +11,12 @@ import {
   useSensors,
 } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { ArrowLeft, Plus, Users } from 'lucide-react';
 import * as boardApi from '../api/boardApi';
 import * as listApi from '../api/listApi';
 import * as cardApi from '../api/cardApi';
+import * as memberApi from '../api/memberApi';
+import { useAuth } from '../context/AuthContext';
 import {
   cloneLists,
   findCardLocation,
@@ -22,10 +24,12 @@ import {
   parseDndId,
   toCardDndId,
 } from '../utils/kanbanDnd';
+import { getInitials, sortBoardMembers } from '../utils/cardMeta';
 import Navbar from '../components/Navbar';
 import ListColumn from '../components/ListColumn';
 import CardItem from '../components/CardItem';
 import CardModal from '../components/CardModal';
+import BoardMembersModal from '../components/BoardMembersModal';
 import ConfirmDialog from '../components/ConfirmDialog';
 
 function shouldInsertAfter(active, over) {
@@ -40,9 +44,12 @@ function shouldInsertAfter(active, over) {
 
 export default function BoardDetailPage() {
   const { boardId } = useParams();
+  const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [board, setBoard] = useState(null);
   const [lists, setLists] = useState([]);
+  const [members, setMembers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -55,12 +62,21 @@ export default function BoardDetailPage() {
   const [isDeletingList, setIsDeletingList] = useState(false);
 
   const [selectedCard, setSelectedCard] = useState(null);
+  const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
 
   const [activeCard, setActiveCard] = useState(null);
   const [isMovingCard, setIsMovingCard] = useState(false);
   const dragSnapshotRef = useRef(null);
   const listsRef = useRef(lists);
   listsRef.current = lists;
+
+  const membersById = useMemo(() => {
+    const map = {};
+    for (const member of members) {
+      map[member.userId] = member;
+    }
+    return map;
+  }, [members]);
 
   const updateLists = useCallback((nextOrUpdater) => {
     const resolved =
@@ -132,13 +148,15 @@ export default function BoardDetailPage() {
       setActionError('');
 
       try {
-        const [boardData, listsData] = await Promise.all([
+        const [boardData, listsData, membersData] = await Promise.all([
           boardApi.getBoardById(boardId),
           listApi.getBoardLists(boardId),
+          memberApi.getBoardMembers(boardId),
         ]);
         if (active) {
           setBoard(boardData);
           updateLists(listsData);
+          setMembers(sortBoardMembers(membersData));
         }
       } catch (err) {
         if (active) {
@@ -293,6 +311,47 @@ export default function BoardDetailPage() {
     }
   }
 
+  async function handleAddMember(payload) {
+    const added = await memberApi.addBoardMember(boardId, payload);
+    setMembers((prev) => sortBoardMembers([...prev, added]));
+    return added;
+  }
+
+  async function handleUpdateMemberRole(targetUserId, payload) {
+    const updated = await memberApi.updateBoardMemberRole(boardId, targetUserId, payload);
+    setMembers((prev) =>
+      sortBoardMembers(
+        prev.map((member) => (member.userId === targetUserId ? updated : member))
+      )
+    );
+    if (user && targetUserId === user.id) {
+      setBoard((prev) => (prev ? { ...prev, myRole: updated.role } : prev));
+    }
+    return updated;
+  }
+
+  async function handleRemoveMember(targetUserId) {
+    await memberApi.removeBoardMember(boardId, targetUserId);
+    if (user && targetUserId === user.id) {
+      setIsMembersModalOpen(false);
+      navigate('/boards', { replace: true });
+      return;
+    }
+
+    setMembers((prev) => prev.filter((member) => member.userId !== targetUserId));
+    updateLists((prev) =>
+      prev.map((list) => ({
+        ...list,
+        cards: list.cards.map((card) =>
+          card.assigneeId === targetUserId ? { ...card, assigneeId: null } : card
+        ),
+      }))
+    );
+    setSelectedCard((prev) =>
+      prev && prev.assigneeId === targetUserId ? { ...prev, assigneeId: null } : prev
+    );
+  }
+
   async function handleCreateList(event) {
     event.preventDefault();
     setListError('');
@@ -367,6 +426,8 @@ export default function BoardDetailPage() {
     setSelectedCard(null);
   }
 
+  const previewMembers = members.slice(0, 3);
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
       <Navbar />
@@ -404,7 +465,13 @@ export default function BoardDetailPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h1 className="text-xl font-bold text-slate-900">{board.title}</h1>
-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                        board.myRole === 'OWNER'
+                          ? 'bg-indigo-50 text-indigo-700'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
                       {board.myRole}
                     </span>
                   </div>
@@ -412,6 +479,36 @@ export default function BoardDetailPage() {
                     <p className="mt-1 text-sm text-slate-600">{board.description}</p>
                   )}
                 </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {previewMembers.length > 0 && (
+                  <div className="hidden items-center -space-x-2 sm:flex">
+                    {previewMembers.map((member) => (
+                      <span
+                        key={member.userId}
+                        title={`${member.fullName} (${member.role})`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-indigo-100 text-[11px] font-semibold text-indigo-700"
+                      >
+                        {getInitials(member.fullName)}
+                      </span>
+                    ))}
+                    {members.length > 3 && (
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-200 text-[11px] font-semibold text-slate-700">
+                        +{members.length - 3}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setIsMembersModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                >
+                  <Users className="h-4 w-4" />
+                  <span>Thành viên ({members.length})</span>
+                </button>
               </div>
             </div>
           </div>
@@ -439,6 +536,7 @@ export default function BoardDetailPage() {
                   <ListColumn
                     key={list.id}
                     list={list}
+                    membersById={membersById}
                     onRenameList={handleRenameList}
                     onDeleteList={setListToDelete}
                     onCreateCard={handleCreateCard}
@@ -472,7 +570,15 @@ export default function BoardDetailPage() {
               </div>
 
               <DragOverlay>
-                {activeCard ? <CardItem card={activeCard} isOverlay /> : null}
+                {activeCard ? (
+                  <CardItem
+                    card={activeCard}
+                    assignee={
+                      activeCard.assigneeId ? membersById[activeCard.assigneeId] || null : null
+                    }
+                    isOverlay
+                  />
+                ) : null}
               </DragOverlay>
             </DndContext>
           </main>
@@ -482,10 +588,25 @@ export default function BoardDetailPage() {
       <CardModal
         isOpen={Boolean(selectedCard)}
         card={selectedCard}
+        members={members}
         onClose={() => setSelectedCard(null)}
         onSave={handleUpdateCard}
         onDelete={handleDeleteCard}
       />
+
+      {board && (
+        <BoardMembersModal
+          isOpen={isMembersModalOpen}
+          boardTitle={board.title}
+          members={members}
+          currentUserId={user?.id}
+          myRole={board.myRole}
+          onClose={() => setIsMembersModalOpen(false)}
+          onAddMember={handleAddMember}
+          onUpdateRole={handleUpdateMemberRole}
+          onRemoveMember={handleRemoveMember}
+        />
+      )}
 
       <ConfirmDialog
         isOpen={Boolean(listToDelete)}
