@@ -2,6 +2,7 @@ package com.taskboard.card;
 
 import com.taskboard.card.dto.CardResponse;
 import com.taskboard.card.dto.CreateCardRequest;
+import com.taskboard.card.dto.MoveCardRequest;
 import com.taskboard.card.dto.UpdateCardRequest;
 import com.taskboard.security.CustomUserDetails;
 import jakarta.validation.Valid;
@@ -11,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -50,6 +52,15 @@ public class CardController {
             @Valid @RequestBody UpdateCardRequest request
     ) {
         return ResponseEntity.ok(cardService.updateCard(cardId, principal.getId(), request));
+    }
+
+    @PatchMapping("/cards/{cardId}/move")
+    public ResponseEntity<CardResponse> moveCard(
+            @PathVariable Long cardId,
+            @AuthenticationPrincipal CustomUserDetails principal,
+            @Valid @RequestBody MoveCardRequest request
+    ) {
+        return ResponseEntity.ok(cardService.moveCard(cardId, principal.getId(), request));
     }
 
     @DeleteMapping("/cards/{cardId}")
